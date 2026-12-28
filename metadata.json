@@ -1,0 +1,6 @@
+{
+  "name": "Sayfa — PDF E-Kitap Okuyucu",
+  "description": "Kütüphane, kaldığın yerden devam etme ve göz yormayan okuma modlarına sahip, tarayıcıda çalışan PDF e-kitap okuyucu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,59 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgGrad" cx="50%" cy="42%" r="65%">
+      <stop offset="0%" stop-color="#29170F" />
+      <stop offset="62%" stop-color="#150C08" />
+      <stop offset="100%" stop-color="#0D0A09" />
+    </radialGradient>
+    <linearGradient id="goldFoil" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F7E08E" />
+      <stop offset="45%" stop-color="#D4AF37" />
+      <stop offset="100%" stop-color="#9A7214" />
+    </linearGradient>
+    <linearGradient id="wandWood" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#5C341E" />
+      <stop offset="60%" stop-color="#8C5835" />
+      <stop offset="100%" stop-color="#C9965B" />
+    </linearGradient>
+  </defs>
+
+  <!-- Deep mahogany obsidian tile -->
+  <rect width="512" height="512" rx="108" fill="url(#bgGrad)" />
+
+  <!-- Outer & inner gold-foil frame -->
+  <rect x="24" y="24" width="464" height="464" rx="88" fill="none" stroke="url(#goldFoil)" stroke-width="10" />
+  <rect x="44" y="44" width="424" height="424" rx="70" fill="none" stroke="#D4AF37" stroke-opacity="0.4" stroke-width="3" />
+
+  <!-- Gold corner ornaments -->
+  <circle cx="68" cy="68" r="5" fill="#F5D76E" />
+  <circle cx="444" cy="68" r="5" fill="#F5D76E" />
+  <circle cx="68" cy="444" r="5" fill="#F5D76E" />
+  <circle cx="444" cy="444" r="5" fill="#F5D76E" />
+
+  <!-- Open magical grimoire -->
+  <g fill="none" stroke="url(#goldFoil)" stroke-width="15" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M256 188c-34-26-84-34-138-25a14 14 0 0 0-12 14v178a14 14 0 0 0 16 14c52-9 98 2 134 28" fill="#1F120C" fill-opacity="0.72" />
+    <path d="M256 188c34-26 84-34 138-25a14 14 0 0 1 12 14v178a14 14 0 0 1-16 14c-52-9-98 2-134 28" fill="#1F120C" fill-opacity="0.72" />
+    <line x1="256" y1="188" x2="256" y2="397" />
+  </g>
+
+  <!-- Subtle page lines inside open book -->
+  <g stroke="#E7C663" stroke-opacity="0.42" stroke-width="6" stroke-linecap="round">
+    <path d="M144 232c28-4 54-1 78 9" />
+    <path d="M144 268c28-4 54-1 78 9" />
+    <path d="M144 304c28-4 54-1 78 9" />
+    <path d="M290 241c24-10 50-13 78-9" />
+    <path d="M290 277c24-10 50-13 78-9" />
+  </g>
+
+  <!-- Diagonal wizard wand with glowing Lumos tip -->
+  <line x1="186" y1="352" x2="366" y2="128" stroke="#0D0A09" stroke-width="22" stroke-linecap="round" />
+  <line x1="186" y1="352" x2="366" y2="128" stroke="url(#wandWood)" stroke-width="14" stroke-linecap="round" />
+  <line x1="186" y1="352" x2="228" y2="300" stroke="url(#goldFoil)" stroke-width="15" stroke-linecap="round" />
+
+  <!-- Glowing four-point magic star at wand tip -->
+  <circle cx="372" cy="120" r="30" fill="#F6D365" fill-opacity="0.24" />
+  <path d="M372 82 L381 111 L410 120 L381 129 L372 158 L363 129 L334 120 L363 111 Z" fill="#FFF4C4" stroke="#D4AF37" stroke-width="3" />
+  <circle cx="316" cy="108" r="5.5" fill="#F5D76E" />
+  <circle cx="408" cy="166" r="4.5" fill="#F5D76E" />
+</svg>

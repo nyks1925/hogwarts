@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bgMaskGrad" cx="50%" cy="44%" r="68%">
+      <stop offset="0%" stop-color="#29170F" />
+      <stop offset="65%" stop-color="#150C08" />
+      <stop offset="100%" stop-color="#0D0A09" />
+    </radialGradient>
+    <linearGradient id="goldMaskFoil" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F7E08E" />
+      <stop offset="45%" stop-color="#D4AF37" />
+      <stop offset="100%" stop-color="#9A7214" />
+    </linearGradient>
+    <linearGradient id="wandMaskWood" x1="0%" y1="100%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#5C341E" />
+      <stop offset="60%" stop-color="#8C5835" />
+      <stop offset="100%" stop-color="#C9965B" />
+    </linearGradient>
+  </defs>
+
+  <!-- Full-bleed background for safe Android maskable cropping -->
+  <rect width="512" height="512" fill="url(#bgMaskGrad)" />
+
+  <!-- Safe-zone gold frame (14% margin inside 512x512) -->
+  <g transform="translate(64 64) scale(0.75)">
+    <rect x="20" y="20" width="472" height="472" rx="84" fill="none" stroke="url(#goldMaskFoil)" stroke-width="12" />
+    <rect x="42" y="42" width="428" height="428" rx="66" fill="none" stroke="#D4AF37" stroke-opacity="0.4" stroke-width="4" />
+
+    <g fill="none" stroke="url(#goldMaskFoil)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M256 188c-34-26-84-34-138-25a14 14 0 0 0-12 14v178a14 14 0 0 0 16 14c52-9 98 2 134 28" fill="#1F120C" fill-opacity="0.72" />
+      <path d="M256 188c34-26 84-34 138-25a14 14 0 0 1 12 14v178a14 14 0 0 1-16 14c-52-9-98 2-134 28" fill="#1F120C" fill-opacity="0.72" />
+      <line x1="256" y1="188" x2="256" y2="397" />
+    </g>
+
+    <line x1="186" y1="352" x2="366" y2="128" stroke="#0D0A09" stroke-width="24" stroke-linecap="round" />
+    <line x1="186" y1="352" x2="366" y2="128" stroke="url(#wandMaskWood)" stroke-width="15" stroke-linecap="round" />
+    <line x1="186" y1="352" x2="228" y2="300" stroke="url(#goldMaskFoil)" stroke-width="16" stroke-linecap="round" />
+
+    <circle cx="372" cy="120" r="32" fill="#F6D365" fill-opacity="0.28" />
+    <path d="M372 80 L382 110 L412 120 L382 130 L372 160 L362 130 L332 120 L362 110 Z" fill="#FFF4C4" stroke="#D4AF37" stroke-width="3" />
+  </g>
+</svg>
