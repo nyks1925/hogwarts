@@ -1,10 +1,8 @@
-import {Eye, Feather, FlaskConical, Moon, PartyPopper, Search, Sparkles} from 'lucide-react';
-import type {CeilingCandleMode} from './FloatingCeilingCandles';
+import {Eye, Feather, FlaskConical, PartyPopper, Search, Sparkles} from 'lucide-react';
 
-export type SpellId = 'felix' | 'riddikulus' | 'nox' | 'accio' | 'leviosa' | 'revelio';
+export type SpellId = 'felix' | 'riddikulus' | 'accio' | 'leviosa' | 'revelio';
 
 interface BasicSpellsParchmentProps {
-  candleMode: CeilingCandleMode;
   isLevitating: boolean;
   isRiddikulusActive: boolean;
   onCastSpell: (spell: SpellId) => void;
@@ -36,14 +34,6 @@ const SPELLS: SpellEntry[] = [
     icon: PartyPopper,
   },
   {
-    id: 'nox',
-    name: 'Nox',
-    subtitle: 'Mumları Söndür',
-    description:
-      'Ekrandaki tüm sabit tavan mumlarının alevini söndürür, fitillerinden 1.5 saniye incecik gri duman çıkarır ve salonu derin ay ışığı karanlığına geçirir.',
-    icon: Moon,
-  },
-  {
     id: 'accio',
     name: 'Accio',
     subtitle: 'Kitap Çağır',
@@ -70,7 +60,6 @@ const SPELLS: SpellEntry[] = [
 ];
 
 export function BasicSpellsParchment({
-  candleMode,
   isLevitating,
   isRiddikulusActive,
   onCastSpell,
@@ -89,7 +78,7 @@ export function BasicSpellsParchment({
             Temel Büyüler
           </h2>
           <span className="font-lore italic text-xs text-[#5E3B1B]">
-            Klavye: riddikulus · nox · accio · felix
+            Klavye: riddikulus · accio · felix
           </span>
         </div>
 
@@ -99,7 +88,6 @@ export function BasicSpellsParchment({
             const Icon = spell.icon;
             const isActiveState =
               (spell.id === 'riddikulus' && isRiddikulusActive) ||
-              (spell.id === 'nox' && candleMode === 'extinguished') ||
               (spell.id === 'leviosa' && isLevitating);
 
             return (

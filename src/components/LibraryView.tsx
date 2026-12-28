@@ -24,7 +24,6 @@ import {getHouseDefinition, getWizardRank} from '../lib/wizardProfile';
 import type {BookFilter, BookMeta, HogwartsHouseId, ThemeMode} from '../types';
 import {BasicSpellsParchment, type SpellId} from './BasicSpellsParchment';
 import {BookCover} from './BookCover';
-import {FloatingCeilingCandles, type CeilingCandleMode} from './FloatingCeilingCandles';
 import {PWAInstallButton} from './PWAInstallButton';
 import {SortingHatCard} from './SortingHatCard';
 import {LumosNoxToggle, THEME_OPTIONS} from './ThemeSwitcher';
@@ -214,9 +213,6 @@ export function LibraryView({
   const [spellBannerMessage, setSpellBannerMessage] = useState<string | null>(null);
 
   // Spell system states
-  const [candleMode, setCandleMode] = useState<CeilingCandleMode>('lit');
-  const [smokeBurstKey, setSmokeBurstKey] = useState(0);
-  const [hallLighting, setHallLighting] = useState<'normal' | 'moonlight'>('normal');
   const [isLevitating, setIsLevitating] = useState(false);
   const [isRiddikulusActive, setIsRiddikulusActive] = useState(false);
   const [riddikulusBurstKey, setRiddikulusBurstKey] = useState(0);
@@ -340,19 +336,7 @@ export function LibraryView({
         return;
       }
 
-      if (spell === 'nox') {
-        if (candleMode === 'extinguished') {
-          setCandleMode('lit');
-          setHallLighting('normal');
-          showSpellNotice('Tavan mumları yeniden yumuşak kehribar ışığıyla tutuştu.');
-        } else {
-          setCandleMode('extinguished');
-          setSmokeBurstKey((k) => k + 1);
-          setHallLighting('moonlight');
-          showSpellNotice('Nox! Mumlar söndü, fitillerden duman yükseliyor ve salon ay ışığına büründü.');
-        }
-        return;
-      }
+
 
       if (spell === 'accio') {
         setFilter('all');
@@ -437,9 +421,6 @@ export function LibraryView({
       if (buf.endsWith('riddikulus') || buf.endsWith('ridikulus')) {
         keyBufferRef.current = '';
         handleCastSpell('riddikulus');
-      } else if (buf.endsWith('nox')) {
-        keyBufferRef.current = '';
-        handleCastSpell('nox');
       } else if (buf.endsWith('accio')) {
         keyBufferRef.current = '';
         handleCastSpell('accio');
@@ -523,26 +504,15 @@ export function LibraryView({
     [books, selectedFinishedBookId],
   );
 
-  const hallLightingClass = hallLighting === 'moonlight' ? 'hall-lighting-moonlight' : '';
-
   return (
     <div
-      className={`magic-library-hall flex flex-col transition-all duration-700 ${hallLightingClass} ${
+      className={`magic-library-hall flex flex-col transition-all duration-700 ${
         isLevitating ? 'wingardium-leviosa-active' : ''
       } ${isRiddikulusActive ? 'riddikulus-joy-active' : ''}`}
     >
-      {/* Fixed Top Ceiling Candles (hidden completely when reader opens) */}
-      <FloatingCeilingCandles mode={candleMode} smokeBurstKey={smokeBurstKey} />
-
-      {/* Atmospheric Vignette, Moonlight Tint & Corner Hearth Glow (strictly pointer-events: none) */}
+      {/* Atmospheric Vignette & Corner Hearth Glow (strictly pointer-events: none) */}
       <div className="magic-hall-vignette" aria-hidden="true" />
       <div className="hearth-glow-corner" aria-hidden="true" />
-      {hallLighting === 'moonlight' && (
-        <div
-          aria-hidden="true"
-          className="fixed inset-0 z-[3] pointer-events-none bg-[radial-gradient(ellipse_at_top,rgba(78,116,184,0.18),rgba(4,7,18,0.56))] transition-opacity duration-500"
-        />
-      )}
 
       <input
         ref={fileInputRef}
@@ -600,17 +570,7 @@ export function LibraryView({
           <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0 ml-auto">
             <PWAInstallButton />
 
-            <button
-              type="button"
-              onClick={handleFelixFelicisPick}
-              disabled={isLoadingLibrary || Boolean(felixRevealedBook)}
-              title="Okumaya devam edilen kitaplardan rastgele birini seç ve aç"
-              className="felix-shimmer-btn inline-flex items-center justify-center gap-1 sm:gap-1.5 min-h-[40px] sm:min-h-[42px] px-2.5 sm:px-3.5 rounded-xl border border-[#F3D37A]/70 text-[#FFF4CE] font-magic text-[11px] sm:text-xs font-bold tracking-wide shadow-[0_6px_18px_-4px_rgba(246,211,101,0.38)] hover:brightness-110 transition-all cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
-            >
-              <FlaskConical className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#F6D365] shrink-0" />
-              <span className="hidden sm:inline">Felix Felicis (Rastgele Seç)</span>
-              <span className="sm:hidden">Felix Felicis</span>
-            </button>
+
 
             <button
               type="button"
@@ -921,7 +881,6 @@ export function LibraryView({
             rankTitle={wizardRank.title}
           />
           <BasicSpellsParchment
-            candleMode={candleMode}
             isLevitating={isLevitating}
             isRiddikulusActive={isRiddikulusActive}
             onCastSpell={handleCastSpell}
