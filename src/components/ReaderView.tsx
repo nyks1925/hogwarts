@@ -12,7 +12,11 @@ import {
   Maximize2,
   Menu,
   Minus,
+  Moon,
   Plus,
+  RotateCcw,
+  Ruler,
+  Sun,
   SunMedium,
   Trash2,
   X,
@@ -40,6 +44,12 @@ import {
   type PdfRenderTask,
   type PdfTextLayerTask,
 } from '../lib/pdf';
+import {
+  getStoredReaderLayout,
+  resolveEffectiveColumnMode,
+  saveReaderLayout,
+  type ReaderLayoutSettings,
+} from '../lib/readerLayoutSettings';
 import type {
   BookBookmark,
   BookHighlight,
@@ -48,8 +58,11 @@ import type {
   HighlightRect,
   ThemeMode,
 } from '../types';
+import {PdfContinuousView} from './PdfContinuousView';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
+import {ReaderLayoutControls} from './ReaderLayoutControls';
 import {ReaderMarginOrnaments} from './ReaderMarginOrnaments';
+import {ReadingRuler} from './ReadingRuler';
 import {ThemeSwitcher} from './ThemeSwitcher';
 
 interface ReaderViewProps {
@@ -99,10 +112,12 @@ export function ReaderView({
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageFrameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const secondCanvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<PdfDocumentProxy | null>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
+  const secondRenderTaskRef = useRef<PdfRenderTask | null>(null);
   const textLayerTaskRef = useRef<PdfTextLayerTask | null>(null);
   const touchStartRef = useRef<{x: number; y: number; time: number} | null>(null);
   const flashTimerRef = useRef<number | null>(null);
@@ -120,12 +135,43 @@ export function ReaderView({
   const [zoom, setZoom] = useState(1);
   const [useThemeFilter, setUseThemeFilter] = useState(true);
   const [isAaOpen, setIsAaOpen] = useState(false);
+  const [layoutSettings, setLayoutSettings] = useState<ReaderLayoutSettings>(getStoredReaderLayout);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
   const [containerSize, setContainerSize] = useState({width: 0, height: 0});
   const [scrubValue, setScrubValue] = useState<number | null>(null);
   const [isJumpingPage, setIsJumpingPage] = useState(false);
   const [jumpInput, setJumpInput] = useState('');
   const [pageFlash, setPageFlash] = useState<'prev' | 'next' | null>(null);
   const [pageDim, setPageDim] = useState<{width: number; height: number}>({width: 0, height: 0});
+  const [secondPageDim, setSecondPageDim] = useState<{width: number; height: number}>({
+    width: 0,
+    height: 0,
+  });
+
+  const effectiveColumnMode = resolveEffectiveColumnMode(
+    layoutSettings.columnMode,
+    layoutSettings.flowMode,
+    viewportWidth,
+  );
+  const isDoubleColumnActive =
+    layoutSettings.flowMode === 'paginated' && effectiveColumnMode === 'double';
+  const showRightSpreadPage = isDoubleColumnActive && currentPage < totalPages;
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, {passive: true});
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    saveReaderLayout(layoutSettings);
+  }, [layoutSettings]);
+
+  const updateLayoutSettings = useCallback((patch: Partial<ReaderLayoutSettings>) => {
+    setLayoutSettings((prev) => ({...prev, ...patch}));
+  }, []);
 
   // Highlights, Bookmarks & Drawer
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
@@ -248,6 +294,7 @@ export function ReaderView({
     return () => {
       cancelled = true;
       renderTaskRef.current?.cancel();
+      secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
       pdfDocRef.current?.destroy().catch(() => {});
     };
@@ -271,11 +318,21 @@ export function ReaderView({
     const pdfDoc = pdfDocRef.current;
     const canvas = canvasRef.current;
     const textLayerEl = textLayerRef.current;
-    if (!pdfDoc || !canvas || !textLayerEl || isLoadingDoc || containerSize.width === 0) return;
+    if (
+      layoutSettings.flowMode === 'scrolled' ||
+      !pdfDoc ||
+      !canvas ||
+      !textLayerEl ||
+      isLoadingDoc ||
+      containerSize.width === 0
+    ) {
+      return;
+    }
 
     let cancelled = false;
     async function renderPage() {
       renderTaskRef.current?.cancel();
+      secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
       setIsRenderingPage(true);
 
@@ -286,7 +343,11 @@ export function ReaderView({
 
         const baseViewport = page.getViewport({scale: 1});
         const isDesktop = containerSize.width >= 640;
-        const availWidth = Math.max(200, containerSize.width - (isDesktop ? 48 : 16));
+        const spreadActive = isDoubleColumnActive && currentPage < totalPages;
+        const totalAvailWidth = Math.max(200, containerSize.width - (isDesktop ? 56 : 16));
+        const availWidth = spreadActive
+          ? Math.max(180, Math.floor((totalAvailWidth - 20) / 2))
+          : totalAvailWidth;
         const availHeight = Math.max(240, containerSize.height - (isDesktop ? 168 : 156));
 
         const fitScale = Math.min(availWidth / baseViewport.width, availHeight / baseViewport.height);
@@ -334,10 +395,43 @@ export function ReaderView({
           textLayerTaskRef.current = textTask;
           await textTask.promise.catch(() => {});
         }
+        page.cleanup?.();
+
+        // Render right-hand facing page in double-column open-book mode
+        const secondCanvas = secondCanvasRef.current;
+        if (spreadActive && secondCanvas) {
+          try {
+            const page2 = await pdfDoc!.getPage(currentPage + 1);
+            if (!cancelled) {
+              const baseVp2 = page2.getViewport({scale: 1});
+              const fitScale2 = Math.min(availWidth / baseVp2.width, availHeight / baseVp2.height);
+              const displayScale2 = Math.max(0.25, fitScale2 * zoom);
+              const cssVp2 = page2.getViewport({scale: displayScale2});
+              const renderVp2 = page2.getViewport({scale: displayScale2 * dpr});
+              const cssW2 = Math.max(1, Math.floor(cssVp2.width));
+              const cssH2 = Math.max(1, Math.floor(cssVp2.height));
+              setSecondPageDim({width: cssW2, height: cssH2});
+
+              secondCanvas.width = Math.max(1, Math.floor(renderVp2.width));
+              secondCanvas.height = Math.max(1, Math.floor(renderVp2.height));
+              secondCanvas.style.width = `${cssW2}px`;
+              secondCanvas.style.height = `${cssH2}px`;
+
+              const ctx2 = secondCanvas.getContext('2d');
+              if (ctx2) {
+                ctx2.fillStyle = '#FFFFFF';
+                ctx2.fillRect(0, 0, secondCanvas.width, secondCanvas.height);
+                const task2 = page2.render({canvasContext: ctx2, viewport: renderVp2});
+                secondRenderTaskRef.current = task2;
+                await task2.promise;
+              }
+              page2.cleanup?.();
+            }
+          } catch {}
+        }
 
         if (!cancelled) {
           setIsRenderingPage(false);
-          page.cleanup?.();
         }
       } catch {
         if (!cancelled) setIsRenderingPage(false);
@@ -347,9 +441,10 @@ export function ReaderView({
     return () => {
       cancelled = true;
       renderTaskRef.current?.cancel();
+      secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
     };
-  }, [currentPage, zoom, isLoadingDoc, containerSize]);
+  }, [currentPage, zoom, isLoadingDoc, containerSize, isDoubleColumnActive, layoutSettings.flowMode, totalPages]);
 
   // Listen to native text selection changes
   useEffect(() => {
@@ -414,17 +509,30 @@ export function ReaderView({
     [book.id, clearSelectionAndPalette, currentPage, onProgressChange, totalPages, triggerFlash],
   );
 
+  const pageStep = isDoubleColumnActive ? 2 : 1;
+
   const goPrevPage = useCallback(() => {
     if (currentPage > 1 && !isLoadingDoc) {
-      goToPage(currentPage - 1, 'prev');
+      goToPage(Math.max(1, currentPage - pageStep), 'prev');
     }
-  }, [currentPage, goToPage, isLoadingDoc]);
+  }, [currentPage, goToPage, isLoadingDoc, pageStep]);
 
   const goNextPage = useCallback(() => {
     if (currentPage < totalPages && !isLoadingDoc) {
-      goToPage(currentPage + 1, 'next');
+      goToPage(Math.min(totalPages, currentPage + pageStep), 'next');
     }
-  }, [currentPage, goToPage, isLoadingDoc, totalPages]);
+  }, [currentPage, goToPage, isLoadingDoc, pageStep, totalPages]);
+
+  const handleScrolledPageChange = useCallback(
+    (pageNum: number) => {
+      setCurrentPage((prev) => {
+        if (prev === pageNum) return prev;
+        onProgressChange(book.id, pageNum, Date.now());
+        return pageNum;
+      });
+    },
+    [book.id, onProgressChange],
+  );
 
   // Keyboard arrow navigation
   useEffect(() => {
@@ -446,10 +554,10 @@ export function ReaderView({
 
       if (isInput || activeDrawer || noteModal || dictionaryWord) return;
 
-      if (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ') {
+      if (layoutSettings.flowMode === 'paginated' && (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ')) {
         event.preventDefault();
         goNextPage();
-      } else if (event.key === 'ArrowLeft' || event.key === 'PageUp') {
+      } else if (layoutSettings.flowMode === 'paginated' && (event.key === 'ArrowLeft' || event.key === 'PageUp')) {
         event.preventDefault();
         goPrevPage();
       } else if (event.key === '+' || event.key === '=') {
@@ -473,6 +581,7 @@ export function ReaderView({
     goPrevPage,
     isAaOpen,
     isJumpingPage,
+    layoutSettings.flowMode,
     noteModal,
     onClose,
     palette,
@@ -758,9 +867,43 @@ export function ReaderView({
 
             <button
               type="button"
+              onClick={() => updateLayoutSettings({rulerEnabled: !layoutSettings.rulerEnabled})}
+              aria-pressed={layoutSettings.rulerEnabled}
+              aria-label="Okuma Cetveli"
+              title={layoutSettings.rulerEnabled ? 'Okuma Cetvelini Kapat' : 'Okuma Cetvelini Aç'}
+              className={`inline-flex items-center justify-center min-h-[34px] w-[34px] rounded-lg border transition-colors cursor-pointer ${
+                layoutSettings.rulerEnabled
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Ruler className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setIsAaOpen((v) => !v)}
+              aria-label="Okuma Modu ve Gece Koruması"
+              title="Büyücüler için okuma modu / Gece Koruması"
+              className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                screenDimmer > 0 || screenWarmth > 0 || isAaOpen
+                  ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {theme === 'night' || theme === 'amoled' || theme === 'rednight' ? (
+                <Moon className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">Gece</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setIsAaOpen((v) => !v)}
               aria-label="Yazı ve Görünüm Ayarları"
-              className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-bold cursor-pointer"
+              className="min-h-[34px] px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-bold cursor-pointer"
             >
               Aa
             </button>
@@ -781,11 +924,15 @@ export function ReaderView({
       {/* PDF Viewport */}
       <div
         ref={viewportRef}
-        onTouchStart={handleTouchStart}
-        onTouchEnd={handleTouchEnd}
-        onClick={handleViewportClick}
+        onTouchStart={layoutSettings.flowMode === 'paginated' ? handleTouchStart : undefined}
+        onTouchEnd={layoutSettings.flowMode === 'paginated' ? handleTouchEnd : undefined}
+        onClick={layoutSettings.flowMode === 'paginated' ? handleViewportClick : undefined}
         className={`relative flex-1 w-full h-full flex items-center justify-center ${
-          zoom > 1.02 ? 'overflow-auto' : 'overflow-hidden'
+          layoutSettings.flowMode === 'scrolled'
+            ? 'overflow-hidden'
+            : zoom > 1.02
+              ? 'overflow-auto'
+              : 'overflow-hidden'
         }`}
       >
         {docError ? (
@@ -800,6 +947,19 @@ export function ReaderView({
               Kütüphaneye Dön
             </button>
           </div>
+        ) : layoutSettings.flowMode === 'scrolled' && pdfDocRef.current && !isLoadingDoc ? (
+          <PdfContinuousView
+            pdfDoc={pdfDocRef.current}
+            totalPages={totalPages}
+            initialPage={currentPage}
+            containerWidth={containerSize.width || viewportWidth}
+            zoom={zoom}
+            theme={theme}
+            canApplyThemeFilter={canApplyThemeFilter}
+            isDarkTheme={isDarkTheme}
+            onActivePageChange={handleScrolledPageChange}
+            onToggleChrome={() => setShowChrome((v) => !v)}
+          />
         ) : (
           <div className={`relative flex items-center justify-center ${zoom > 1.02 ? 'p-8 pt-20 pb-28' : 'w-full h-full'}`}>
             {isLoadingDoc && (
@@ -809,71 +969,123 @@ export function ReaderView({
               </div>
             )}
 
-            <div
-              ref={pageFrameRef}
-              className={`relative z-20 rounded-[2px] bg-white transition-opacity duration-150 ${
-                isLoadingDoc ? 'opacity-0' : 'opacity-100'
-              }`}
-              style={{
-                width: pageDim.width > 0 ? `${pageDim.width}px` : undefined,
-                height: pageDim.height > 0 ? `${pageDim.height}px` : undefined,
-                boxShadow: 'var(--page-shadow)',
-              }}
-            >
-              <canvas
-                ref={canvasRef}
-                className="block rounded-[2px] bg-white transition-[filter] duration-200"
-                style={{
-                  filter: canApplyThemeFilter
-                    ? isDarkTheme
-                      ? 'invert(0.92) hue-rotate(180deg) contrast(0.9)'
-                      : 'var(--pdf-filter)'
-                    : 'none',
-                }}
-              />
-
-              {theme === 'rednight' && canApplyThemeFilter && (
-                <div
-                  aria-hidden="true"
-                  className="absolute inset-0 pointer-events-none rounded-[2px]"
-                  style={{
-                    zIndex: 1,
-                    backgroundColor: 'rgba(217, 155, 102, 0.24)',
-                    mixBlendMode: 'multiply',
-                  }}
-                />
-              )}
-
+            <div className={`relative z-20 flex items-stretch ${showRightSpreadPage ? 'gap-0' : ''}`}>
               <div
-                aria-hidden="true"
-                className="absolute inset-0 pointer-events-none rounded-[2px] overflow-hidden"
+                ref={pageFrameRef}
+                className={`relative rounded-[2px] bg-white transition-opacity duration-150 ${
+                  isLoadingDoc ? 'opacity-0' : 'opacity-100'
+                }`}
                 style={{
-                  zIndex: 2,
-                  mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+                  width: pageDim.width > 0 ? `${pageDim.width}px` : undefined,
+                  height: pageDim.height > 0 ? `${pageDim.height}px` : undefined,
+                  boxShadow: showRightSpreadPage
+                    ? '0 14px 36px rgba(0,0,0,0.22), inset -12px 0 18px -12px rgba(0,0,0,0.28)'
+                    : 'var(--page-shadow)',
                 }}
               >
-                {currentPageHighlights.map((hl) => {
-                  const isActive = palette?.mode === 'edit' && palette.highlightId === hl.id;
-                  const isPulsed = pulsedHighlightId === hl.id;
-                  return hl.rects.map((rect, idx) => (
-                    <div
-                      key={`${hl.id}_${idx}`}
-                      data-color={hl.color}
-                      data-active={isActive ? 'true' : undefined}
-                      className={`pdf-highlight-rect ${isPulsed ? 'pdf-highlight-pulse' : ''}`}
-                      style={{
-                        left: `${rect.x * 100}%`,
-                        top: `${rect.y * 100}%`,
-                        width: `${rect.w * 100}%`,
-                        height: `${rect.h * 100}%`,
-                        pointerEvents: 'none',
-                      }}
-                    />
-                  ));
-                })}
+                <canvas
+                  ref={canvasRef}
+                  className="block rounded-[2px] bg-white transition-[filter] duration-200"
+                  style={{
+                    filter: canApplyThemeFilter
+                      ? isDarkTheme
+                        ? 'invert(0.92) hue-rotate(180deg) contrast(0.9)'
+                        : 'var(--pdf-filter)'
+                      : 'none',
+                  }}
+                />
+
+                {theme === 'rednight' && canApplyThemeFilter && (
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 pointer-events-none rounded-[2px]"
+                    style={{
+                      zIndex: 1,
+                      backgroundColor: 'rgba(217, 155, 102, 0.24)',
+                      mixBlendMode: 'multiply',
+                    }}
+                  />
+                )}
+
+                <div
+                  aria-hidden="true"
+                  className="absolute inset-0 pointer-events-none rounded-[2px] overflow-hidden"
+                  style={{
+                    zIndex: 2,
+                    mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+                  }}
+                >
+                  {currentPageHighlights.map((hl) => {
+                    const isActive = palette?.mode === 'edit' && palette.highlightId === hl.id;
+                    const isPulsed = pulsedHighlightId === hl.id;
+                    return hl.rects.map((rect, idx) => (
+                      <div
+                        key={`${hl.id}_${idx}`}
+                        data-color={hl.color}
+                        data-active={isActive ? 'true' : undefined}
+                        className={`pdf-highlight-rect ${isPulsed ? 'pdf-highlight-pulse' : ''}`}
+                        style={{
+                          left: `${rect.x * 100}%`,
+                          top: `${rect.y * 100}%`,
+                          width: `${rect.w * 100}%`,
+                          height: `${rect.h * 100}%`,
+                          pointerEvents: 'none',
+                        }}
+                      />
+                    ));
+                  })}
+                </div>
+
+                <div ref={textLayerRef} className="reader-text-layer textLayer" />
               </div>
 
-              <div ref={textLayerRef} className="reader-text-layer textLayer" />
+              {/* Open-book spine crease divider & right facing page */}
+              {showRightSpreadPage && (
+                <>
+                  <div
+                    aria-hidden="true"
+                    className="pointer-events-none w-[2px] shrink-0 z-30"
+                    style={{
+                      background: isDarkTheme
+                        ? 'linear-gradient(180deg, rgba(255,255,255,0.04) 0%, rgba(255,255,255,0.16) 50%, rgba(255,255,255,0.04) 100%)'
+                        : 'linear-gradient(180deg, rgba(42,32,20,0.08) 0%, rgba(42,32,20,0.32) 50%, rgba(42,32,20,0.08) 100%)',
+                    }}
+                  />
+                  <div
+                    className={`relative rounded-[2px] bg-white transition-opacity duration-150 ${
+                      isLoadingDoc ? 'opacity-0' : 'opacity-100'
+                    }`}
+                    style={{
+                      width: secondPageDim.width > 0 ? `${secondPageDim.width}px` : undefined,
+                      height: secondPageDim.height > 0 ? `${secondPageDim.height}px` : undefined,
+                      boxShadow:
+                        '0 14px 36px rgba(0,0,0,0.22), inset 12px 0 18px -12px rgba(0,0,0,0.28)',
+                    }}
+                  >
+                    <canvas
+                      ref={secondCanvasRef}
+                      className="block rounded-[2px] bg-white transition-[filter] duration-200"
+                      style={{
+                        filter: canApplyThemeFilter
+                          ? isDarkTheme
+                            ? 'invert(0.92) hue-rotate(180deg) contrast(0.9)'
+                            : 'var(--pdf-filter)'
+                          : 'none',
+                      }}
+                    />
+                    {theme === 'rednight' && canApplyThemeFilter && (
+                      <div
+                        aria-hidden="true"
+                        className="absolute inset-0 pointer-events-none rounded-[2px]"
+                        style={{
+                          backgroundColor: 'rgba(217, 155, 102, 0.24)',
+                          mixBlendMode: 'multiply',
+                        }}
+                      />
+                    )}
+                  </div>
+                </>
+              )}
             </div>
 
             {isRenderingPage && !isLoadingDoc && (
@@ -896,11 +1108,26 @@ export function ReaderView({
         )}
       </div>
 
-      {/* Low-opacity parchment ink ornaments in left/right margins (hidden on <= 768px) */}
-      {!docError && !isLoadingDoc && <ReaderMarginOrnaments visible={showMarginOrnaments} />}
+      {/* Low-opacity parchment ink ornaments in left/right margins (hidden in double-column mode) */}
+      {!docError && !isLoadingDoc && !isDoubleColumnActive && (
+        <ReaderMarginOrnaments visible={showMarginOrnaments} />
+      )}
 
-      {/* Physical z-50 Edge Tap Strips above textLayer (middle stays free for text selection) */}
+      {/* Non-blocking Reading Ruler & Focus Mask overlay */}
       {!docError && !isLoadingDoc && (
+        <ReadingRuler
+          enabled={layoutSettings.rulerEnabled}
+          styleMode={layoutSettings.rulerStyle}
+          heightLines={layoutSettings.rulerHeightLines}
+          yPercent={layoutSettings.rulerYPercent}
+          onYPercentChange={(pct) => updateLayoutSettings({rulerYPercent: pct})}
+          lineHeightPx={Math.round(26 * Math.min(1.5, zoom))}
+          theme={theme}
+        />
+      )}
+
+      {/* Physical z-50 Edge Tap Strips above textLayer (paginated mode only) */}
+      {!docError && !isLoadingDoc && layoutSettings.flowMode === 'paginated' && (
         <ReaderEdgeControls
           showChrome={showChrome}
           canGoPrev={currentPage > 1}
@@ -967,6 +1194,20 @@ export function ReaderView({
               />
             </div>
 
+            {(screenDimmer > 0 || screenWarmth > 0) && (
+              <button
+                type="button"
+                onClick={() => {
+                  onDimmerChange(0);
+                  onWarmthChange(0);
+                }}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Karartma ve Sıcaklığı Sıfırla</span>
+              </button>
+            )}
+
             <div className="space-y-1.5">
               <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
                 <span>Yakınlaştırma</span>
@@ -999,6 +1240,13 @@ export function ReaderView({
                 </button>
               </div>
             </div>
+
+            {/* Page Layout (Single/Double Column, Paginated/Scrolled) & Reading Ruler */}
+            <ReaderLayoutControls
+              layout={layoutSettings}
+              onChange={updateLayoutSettings}
+              viewportWidth={viewportWidth}
+            />
 
             {theme !== 'day' && (
               <button
@@ -1393,7 +1641,7 @@ export function ReaderView({
                 }}
                 className="font-semibold text-[var(--text-primary)] hover:text-[var(--accent)] whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Sayfa {displayedPage} / {totalPages} • %{progressPercent}
+                Sayfa {showRightSpreadPage && scrubValue === null ? `${displayedPage}–${displayedPage + 1}` : displayedPage} / {totalPages} • %{progressPercent}
               </button>
             )}
           </div>

@@ -24,8 +24,10 @@ const MAX_FILE_BYTES = 200 * 1024 * 1024; // 200 MB limit
 
 const THEME_META_COLORS: Record<ThemeMode, string> = {
   cream: '#F4EFE6',
-  night: '#13161B',
-  day: '#F7F8FA',
+  sepia: '#FBF0D9',
+  day: '#FFFFFF',
+  lowcontrast: '#E5E5E5',
+  night: '#121212',
   amoled: '#000000',
   rednight: '#140C08',
 };
@@ -35,8 +37,10 @@ function getInitialTheme(): ThemeMode {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
     if (
       stored === 'cream' ||
-      stored === 'night' ||
+      stored === 'sepia' ||
       stored === 'day' ||
+      stored === 'lowcontrast' ||
+      stored === 'night' ||
       stored === 'amoled' ||
       stored === 'rednight'
     ) {
@@ -99,7 +103,8 @@ export default function App() {
   const [isImporting, setIsImporting] = useState(false);
   const [importStatus, setImportStatus] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-  const [isDraggingFile] = useState(false);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
+  const dragDepthRef = useRef(0);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
@@ -264,6 +269,60 @@ export default function App() {
     setImportStatus(null);
     setIsImporting(false);
   }, []);
+
+  useEffect(() => {
+    if (activeBookId) {
+      setIsDraggingFile(false);
+      dragDepthRef.current = 0;
+      return;
+    }
+
+    const hasFiles = (e: DragEvent) =>
+      Array.from(e.dataTransfer?.types ?? []).includes('Files');
+
+    const onDragEnter = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current += 1;
+      setIsDraggingFile(true);
+    };
+
+    const onDragOver = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+    };
+
+    const onDragLeave = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+      if (dragDepthRef.current === 0) setIsDraggingFile(false);
+    };
+
+    const onDrop = (e: DragEvent) => {
+      if (!hasFiles(e)) return;
+      e.preventDefault();
+      dragDepthRef.current = 0;
+      setIsDraggingFile(false);
+      const files = e.dataTransfer?.files;
+      if (files && files.length > 0) {
+        void handleAddFiles(files);
+      }
+    };
+
+    window.addEventListener('dragenter', onDragEnter);
+    window.addEventListener('dragover', onDragOver);
+    window.addEventListener('dragleave', onDragLeave);
+    window.addEventListener('drop', onDrop);
+
+    return () => {
+      window.removeEventListener('dragenter', onDragEnter);
+      window.removeEventListener('dragover', onDragOver);
+      window.removeEventListener('dragleave', onDragLeave);
+      window.removeEventListener('drop', onDrop);
+    };
+  }, [activeBookId, handleAddFiles]);
 
   const handleOpenBook = useCallback((book: BookMeta) => {
     setErrorMessage(null);

@@ -1,6 +1,8 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {TouchEvent} from 'react';
 import {
+  AlignJustify,
+  AlignLeft,
   AlertCircle,
   ArrowLeft,
   Bookmark,
@@ -10,7 +12,10 @@ import {
   EyeOff,
   Loader2,
   Menu,
-  SunMedium,
+  Moon,
+  RotateCcw,
+  Ruler,
+  Sun,
   Trash2,
   X,
 } from 'lucide-react';
@@ -24,11 +29,36 @@ import {
   saveHighlight,
 } from '../lib/db';
 import {getEpubLib} from '../lib/epub';
+import {
+  buildEpubIframeOverrideCss,
+  DEFAULT_EPUB_SETTINGS,
+  EPUB_ALIGN_OPTIONS,
+  EPUB_FONT_OPTIONS,
+  EPUB_LINE_HEIGHT_OPTIONS,
+  EPUB_MARGIN_OPTIONS,
+  EPUB_THEME_PALETTES,
+  getStoredEpubSettings,
+  KINDLE_QUICK_THEMES,
+  saveEpubSettings,
+  type EpubAlignId,
+  type EpubFontId,
+  type EpubLineHeight,
+  type EpubMarginId,
+  type EpubSettings,
+} from '../lib/epubSettings';
 import {generateHighlightId, getHighlightSwatch, HIGHLIGHT_COLORS} from '../lib/highlights';
+import {
+  getStoredReaderLayout,
+  resolveEffectiveColumnMode,
+  saveReaderLayout,
+  type ReaderLayoutSettings,
+} from '../lib/readerLayoutSettings';
 import type {BookBookmark, BookHighlight, BookMeta, HighlightColor, ThemeMode} from '../types';
 import {emitLumosSpark} from './LumosTouchSpark';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
+import {ReaderLayoutControls} from './ReaderLayoutControls';
 import {ReaderMarginOrnaments} from './ReaderMarginOrnaments';
+import {ReadingRuler} from './ReadingRuler';
 import {ThemeSwitcher} from './ThemeSwitcher';
 
 interface EpubReaderViewProps {
@@ -86,14 +116,72 @@ export function EpubReaderView({
   const [totalPages] = useState(Math.max(1, book.totalPages));
   const [pageFlash, setPageFlash] = useState<'prev' | 'next' | null>(null);
 
-  // Settings & Drawers
-  const [fontSize, setFontSize] = useState<number>(18);
-  const [fontFamily, setFontFamily] = useState<'serif' | 'sans'>('serif');
-  const [lineSpacing, setLineSpacing] = useState<number>(1.6);
+  // Settings & Drawers (persisted in localStorage)
+  const [epubSettings, setEpubSettings] = useState<EpubSettings>(getStoredEpubSettings);
+  const [layoutSettings, setLayoutSettings] = useState<ReaderLayoutSettings>(getStoredReaderLayout);
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== 'undefined' ? window.innerWidth : 1280,
+  );
+  const [rulerExternalY, setRulerExternalY] = useState<number | null>(null);
   const [isAaOpen, setIsAaOpen] = useState(false);
+  const [aaTab, setAaTab] = useState<'typography' | 'night'>('typography');
   const [activeDrawer, setActiveDrawer] = useState<'toc' | 'highlights' | 'bookmarks' | null>(
     initialDrawerOpen ? 'highlights' : null,
   );
+  const epubSettingsRef = useRef<EpubSettings>(epubSettings);
+  const themeRef = useRef<ThemeMode>(theme);
+  const currentCfiRef = useRef<string>(book.currentCfi || '');
+  const highlightsRef = useRef<BookHighlight[]>([]);
+  const layoutSettingsRef = useRef<ReaderLayoutSettings>(layoutSettings);
+  const rulerRafRef = useRef<number | null>(null);
+  const [bookReadyTick, setBookReadyTick] = useState(0);
+
+  const effectiveColumnMode = resolveEffectiveColumnMode(
+    layoutSettings.columnMode,
+    layoutSettings.flowMode,
+    viewportWidth,
+  );
+  const isDoubleColumnActive =
+    layoutSettings.flowMode === 'paginated' && effectiveColumnMode === 'double';
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener('resize', onResize, {passive: true});
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    epubSettingsRef.current = epubSettings;
+    saveEpubSettings(epubSettings);
+  }, [epubSettings]);
+
+  useEffect(() => {
+    layoutSettingsRef.current = layoutSettings;
+    saveReaderLayout(layoutSettings);
+  }, [layoutSettings]);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
+  useEffect(() => {
+    currentCfiRef.current = currentCfi;
+  }, [currentCfi]);
+
+  const updateEpubSettings = useCallback((patch: Partial<EpubSettings>) => {
+    setEpubSettings((prev) => ({...prev, ...patch}));
+  }, []);
+
+  const updateLayoutSettings = useCallback((patch: Partial<ReaderLayoutSettings>) => {
+    setLayoutSettings((prev) => ({...prev, ...patch}));
+  }, []);
+
+  // Cleanup pending rAF for iframe mouse forwarding
+  useEffect(() => {
+    return () => {
+      if (rulerRafRef.current !== null) window.cancelAnimationFrame(rulerRafRef.current);
+    };
+  }, []);
 
   // Highlights, Notes & Bookmarks
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
@@ -180,50 +268,64 @@ export function EpubReaderView({
     isBlockedRef.current = Boolean(activeDrawer || noteModal || dictionaryWord || isAaOpen);
   }, [activeDrawer, dictionaryWord, isAaOpen, noteModal]);
 
-  const applyRenditionStyles = useCallback(
-    (
-      rendition: any,
-      currentTheme: ThemeMode,
-      fSize: number,
-      fFamily: 'serif' | 'sans',
-      lSpacing: number,
-    ) => {
-      if (!rendition) return;
-
-      const paletteMap: Record<ThemeMode, {bg: string; fg: string; link: string}> = {
-        cream: {bg: '#F4EFE6', fg: '#2A241D', link: '#2A4D57'},
-        day: {bg: '#FFFFFF', fg: '#171A20', link: '#1D3C5E'},
-        night: {bg: '#13161B', fg: '#E7E4DC', link: '#7AB0BF'},
-        amoled: {bg: '#000000', fg: '#B0ACA4', link: '#8DAAB4'},
-        rednight: {bg: '#140C08', fg: '#D99B66', link: '#E6AE7D'},
-      };
-      const {bg, fg, link} = paletteMap[currentTheme] ?? paletteMap.cream;
-
-      rendition.themes.default({
-        html: {
-          background: `${bg} !important`,
-        },
-        body: {
-          background: `${bg} !important`,
-          color: `${fg} !important`,
-          'font-size': `${fSize}px !important`,
-          'font-family':
-            fFamily === 'serif'
-              ? 'Georgia, "Times New Roman", serif !important'
-              : '"Plus Jakarta Sans", system-ui, sans-serif !important',
-          'line-height': `${lSpacing} !important`,
-          padding: '20px !important',
-        },
-        'p, div, span, li, blockquote, h1, h2, h3, h4, h5, h6': {
-          color: `${fg} !important`,
-          'line-height': `${lSpacing} !important`,
-        },
-        a: {
-          color: `${link} !important`,
-        },
-      });
+  const injectOverrideIntoDocument = useCallback(
+    (doc: Document | undefined, currentTheme: ThemeMode, settings: EpubSettings) => {
+      if (!doc?.head) return;
+      const styleId = 'kindle-typography-override';
+      let styleEl = doc.getElementById(styleId) as HTMLStyleElement | null;
+      if (!styleEl) {
+        styleEl = doc.createElement('style');
+        styleEl.id = styleId;
+        doc.head.appendChild(styleEl);
+      }
+      styleEl.textContent = buildEpubIframeOverrideCss(currentTheme, settings);
     },
     [],
+  );
+
+  const applyRenditionStyles = useCallback(
+    (rendition: any, currentTheme: ThemeMode, settings: EpubSettings) => {
+      if (!rendition) return;
+
+      const palette = EPUB_THEME_PALETTES[currentTheme] ?? EPUB_THEME_PALETTES.sepia;
+      const font =
+        EPUB_FONT_OPTIONS.find((f) => f.id === settings.fontFamily) ?? EPUB_FONT_OPTIONS[0];
+      const margin =
+        EPUB_MARGIN_OPTIONS.find((m) => m.id === settings.margin) ?? EPUB_MARGIN_OPTIONS[1];
+
+      // Register rules for newly rendered chapters
+      rendition.themes.default({
+        html: {
+          background: `${palette.bg} !important`,
+        },
+        body: {
+          background: `${palette.bg} !important`,
+          color: `${palette.fg} !important`,
+          'font-size': `${settings.fontSize}px !important`,
+          'font-family': `${font.cssStack} !important`,
+          'line-height': `${settings.lineHeight} !important`,
+          'text-align': `${settings.textAlign} !important`,
+          padding: `${margin.paddingVertical} ${margin.paddingHorizontal} !important`,
+        },
+        'p, div, span, li, blockquote, h1, h2, h3, h4, h5, h6': {
+          color: `${palette.fg} !important`,
+          'font-family': `${font.cssStack} !important`,
+          'line-height': `${settings.lineHeight} !important`,
+        },
+        'p, div, li, blockquote': {
+          'text-align': `${settings.textAlign} !important`,
+        },
+        a: {
+          color: `${palette.link} !important`,
+        },
+      });
+
+      // Immediately inject into every currently mounted iframe without reloading or losing location
+      activeContentsRef.current.forEach((contents) => {
+        injectOverrideIntoDocument(contents?.document, currentTheme, settings);
+      });
+    },
+    [injectOverrideIntoDocument],
   );
 
   // Load book & highlights from IndexedDB and wire iframe hooks
@@ -248,264 +350,30 @@ export function EpubReaderView({
         }
 
         setHighlights(storedHighlights);
+        highlightsRef.current = storedHighlights;
         setBookmarks(storedBookmarks);
 
         const ePub = await getEpubLib();
-        const bookInstance = ePub(buffer);
+        if (!active) return;
+        const bookInstance = ePub(buffer.slice(0));
         bookRef.current = bookInstance;
         await bookInstance.ready;
 
-        if (!active || !viewerRef.current) return;
-
-        const rendition = bookInstance.renderTo(viewerRef.current, {
-          width: '100%',
-          height: '100%',
-          spread: 'auto',
-        });
-        renditionRef.current = rendition;
+        if (!active || !viewerRef.current) {
+          try {
+            bookInstance.destroy?.();
+          } catch {}
+          return;
+        }
 
         const navigation = await bookInstance.loaded.navigation;
         if (active && navigation?.toc) {
           setToc(navigation.toc);
         }
 
-        applyRenditionStyles(rendition, theme, fontSize, fontFamily, lineSpacing);
-
-        // Inject keydown, touch swipe, and tap-zone handling directly inside EPUB iframe documents
-        rendition.hooks.content.register((contents: any) => {
-          contentSet.add(contents);
-          const doc = contents?.document as Document | undefined;
-          const win = contents?.window as Window | undefined;
-          if (!doc || !win) return;
-
-          // Inject desktop sparkle cursor inside EPUB iframe while preserving text selection cursor
-          const cursorStyleId = 'sayfa-wand-cursor-style';
-          if (!doc.getElementById(cursorStyleId)) {
-            const styleEl = doc.createElement('style');
-            styleEl.id = cursorStyleId;
-            styleEl.textContent = `
-              @media (hover: hover) and (pointer: fine) {
-                html, body {
-                  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='8' cy='8' r='5' fill='%23D4AF37' fill-opacity='0.22'/%3E%3Cpath d='M8 1L9.7 6.3L15 8L9.7 9.7L8 15L6.3 9.7L1 8L6.3 6.3Z' fill='%23FFF5CC' stroke='%239A7214' stroke-width='0.9'/%3E%3Cpath d='M19 14L19.8 16.2L22 17L19.8 17.8L19 20L18.2 17.8L16 17L18.2 16.2Z' fill='%23F3D37A' stroke='%239A7214' stroke-width='0.5'/%3E%3Ccircle cx='14' cy='22' r='1.3' fill='%23E7C97B'/%3E%3C/svg%3E") 8 8, auto;
-                }
-                a, button, [role="button"] {
-                  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='9' cy='9' r='7.5' fill='%23F6D365' fill-opacity='0.45'/%3E%3Cpath d='M9 1L11.2 6.8L17 9L11.2 11.2L9 17L6.8 11.2L1 9L6.8 6.8Z' fill='%23FFF9DC' stroke='%23B8860B' stroke-width='0.9'/%3E%3Cpath d='M22 14L23.1 16.9L26 18L23.1 19.1L22 22L20.9 19.1L18 18L20.9 16.9Z' fill='%23F5D76E' stroke='%239A7214' stroke-width='0.5'/%3E%3Ccircle cx='15' cy='24' r='1.6' fill='%23FFF3C4'/%3E%3Ccircle cx='24' cy='7' r='1.2' fill='%23F3D37A'/%3E%3C/svg%3E") 9 9, pointer;
-                }
-              }
-            `;
-            doc.head?.appendChild(styleEl);
-          }
-
-          let iframeTouchStart: {x: number; y: number; time: number} | null = null;
-          let lastTouchMoved = false;
-
-          const handleIframeKeyDown = (e: KeyboardEvent) => {
-            const target = e.target as HTMLElement | null;
-            if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
-            if (e.key === 'Escape') {
-              if (isBlockedRef.current) return;
-              onCloseRef.current();
-              return;
-            }
-            if (isBlockedRef.current) return;
-
-            if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
-              e.preventDefault();
-              goNextRef.current();
-            } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
-              e.preventDefault();
-              goPrevRef.current();
-            }
-          };
-
-          const handleIframeTouchStart = (e: globalThis.TouchEvent) => {
-            const frameEl = win.frameElement as HTMLElement | null;
-            const frameRect = frameEl?.getBoundingClientRect();
-            for (let i = 0; i < e.changedTouches.length; i += 1) {
-              const t = e.changedTouches[i];
-              emitLumosSpark(
-                (frameRect?.left ?? 0) + t.clientX,
-                (frameRect?.top ?? 0) + t.clientY,
-              );
-            }
-
-            lastTouchMoved = false;
-            if (e.touches.length !== 1 || isBlockedRef.current) {
-              iframeTouchStart = null;
-              return;
-            }
-            const sel = win.getSelection();
-            if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
-              iframeTouchStart = null;
-              return;
-            }
-            iframeTouchStart = {
-              x: e.touches[0].clientX,
-              y: e.touches[0].clientY,
-              time: Date.now(),
-            };
-          };
-
-          const handleIframeTouchEnd = (e: globalThis.TouchEvent) => {
-            const start = iframeTouchStart;
-            iframeTouchStart = null;
-            if (!start || e.changedTouches.length !== 1 || isBlockedRef.current) return;
-
-            const sel = win.getSelection();
-            if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
-              lastTouchMoved = true;
-              return;
-            }
-
-            const end = e.changedTouches[0];
-            const dx = end.clientX - start.x;
-            const dy = end.clientY - start.y;
-            const dt = Date.now() - start.time;
-
-            if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
-              lastTouchMoved = true;
-            }
-
-            if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 500) {
-              if (dx < 0) {
-                goNextRef.current();
-              } else {
-                goPrevRef.current();
-              }
-            }
-          };
-
-          const handleIframeClick = (e: MouseEvent) => {
-            if (lastTouchMoved) {
-              lastTouchMoved = false;
-              return;
-            }
-            if (isBlockedRef.current) return;
-
-            const el = e.target as HTMLElement | null;
-            if (el?.closest('a[href]')) return;
-
-            const sel = win.getSelection();
-            if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
-
-            const frameEl = win.frameElement as HTMLElement | null;
-            const frameRect = frameEl?.getBoundingClientRect();
-            const viewportX = frameRect ? frameRect.left + e.clientX : e.clientX;
-            const ratio = viewportX / Math.max(window.innerWidth, 1);
-
-            if (ratio < 0.25) {
-              goPrevRef.current();
-            } else if (ratio > 0.75) {
-              goNextRef.current();
-            } else {
-              toggleChromeRef.current();
-            }
-          };
-
-          doc.addEventListener('keydown', handleIframeKeyDown);
-          doc.addEventListener('touchstart', handleIframeTouchStart, {passive: true});
-          doc.addEventListener('touchend', handleIframeTouchEnd, {passive: true});
-          doc.addEventListener('click', handleIframeClick);
-
-          contents.on?.('unload', () => {
-            contentSet.delete(contents);
-            doc.removeEventListener('keydown', handleIframeKeyDown);
-            doc.removeEventListener('touchstart', handleIframeTouchStart);
-            doc.removeEventListener('touchend', handleIframeTouchEnd);
-            doc.removeEventListener('click', handleIframeClick);
-          });
-        });
-
-        rendition.on('relocated', (location: any) => {
-          if (!active) return;
-          const cfi = location?.start?.cfi;
-          if (cfi) setCurrentCfi(cfi);
-
-          let rawPct: number | undefined =
-            typeof location?.start?.percentage === 'number'
-              ? location.start.percentage
-              : typeof location?.percentage === 'number'
-                ? location.percentage
-                : undefined;
-
-          if ((rawPct === undefined || Number.isNaN(rawPct)) && cfi && bookInstance.locations?.length?.() > 0) {
-            try {
-              rawPct = bookInstance.locations.percentageFromCfi(cfi);
-            } catch {}
-          }
-
-          if (typeof rawPct === 'number' && Number.isFinite(rawPct)) {
-            const percent = Math.max(0, Math.min(100, Math.round(rawPct * 100)));
-            setProgressPercent(percent);
-            const computedPage = Math.max(1, Math.round((percent / 100) * totalPages));
-            onProgressRef.current(book.id, computedPage, Date.now(), cfi);
-          } else if (cfi) {
-            onProgressRef.current(book.id, Math.max(1, book.currentPage || 1), Date.now(), cfi);
-          }
-        });
-
-        rendition.on('selected', (cfiRange: string, contents: any) => {
-          try {
-            const range = rendition.getRange(cfiRange);
-            const selectedText = range?.toString().replace(/\s+/g, ' ').trim();
-            if (!selectedText) return;
-
-            const winSel = contents?.window?.getSelection?.() ?? window.getSelection();
-            const selRange = winSel && winSel.rangeCount > 0 ? winSel.getRangeAt(0) : range;
-            const rect = selRange?.getBoundingClientRect?.();
-            if (!rect) return;
-
-            const frameEl = contents?.window?.frameElement as HTMLElement | null;
-            const frameRect = frameEl?.getBoundingClientRect();
-            const absLeft = (frameRect?.left ?? 0) + rect.left;
-            const absTop = (frameRect?.top ?? 0) + rect.top;
-            const absBottom = (frameRect?.top ?? 0) + rect.bottom;
-
-            const halfWidth = 140;
-            const margin = 12;
-            const x = Math.max(
-              halfWidth + margin,
-              Math.min(window.innerWidth - halfWidth - margin, absLeft + rect.width / 2),
-            );
-            const placement: 'above' | 'below' = absTop > 120 ? 'above' : 'below';
-            const y =
-              placement === 'above'
-                ? Math.max(66, absTop - 10)
-                : Math.min(window.innerHeight - 76, absBottom + 10);
-
-            setSelectionPopup({
-              x,
-              y,
-              placement,
-              text: selectedText,
-              cfiRange,
-            });
-          } catch {}
-        });
-
-        await rendition.display(book.currentCfi || undefined);
-
-        // Apply persisted highlights visually on the EPUB pages
-        for (const hl of storedHighlights) {
-          if (hl.cfi) {
-            try {
-              rendition.annotations.add(
-                'highlight',
-                hl.cfi,
-                {},
-                undefined,
-                `hl-${hl.color}`,
-                {
-                  fill: getHighlightSwatch(hl.color),
-                  'fill-opacity': '0.38',
-                  'mix-blend-mode': 'multiply',
-                },
-              );
-            } catch {}
-          }
+        if (active) {
+          setBookReadyTick((t) => t + 1);
         }
-
-        if (active) setIsLoading(false);
 
         // Generate locations asynchronously so progress slider works without blocking initial render
         void bookInstance.locations
@@ -513,7 +381,7 @@ export function EpubReaderView({
           .then(() => {
             if (!active) return;
             setLocationsReady(true);
-            const current = rendition.currentLocation?.();
+            const current = renditionRef.current?.currentLocation?.();
             const cfi = current?.start?.cfi;
             if (cfi) {
               const pct = bookInstance.locations.percentageFromCfi(cfi);
@@ -537,17 +405,336 @@ export function EpubReaderView({
       active = false;
       contentSet.clear();
       try {
-        bookRef.current?.destroy();
+        renditionRef.current?.destroy?.();
       } catch {}
+      renditionRef.current = null;
+      try {
+        bookRef.current?.destroy?.();
+      } catch {}
+      bookRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [book.id]);
 
   useEffect(() => {
+    highlightsRef.current = highlights;
+  }, [highlights]);
+
+  // Mount or cleanly remount ONLY the rendition when flowMode or effectiveColumnMode changes
+  useEffect(() => {
+    const bookInstance = bookRef.current;
+    const container = viewerRef.current;
+    if (bookReadyTick === 0 || !bookInstance || !container) return;
+
+    let active = true;
+    const contentSet = activeContentsRef.current;
+    const targetCfi = currentCfiRef.current || book.currentCfi || undefined;
+
+    // Clear previous rendition cleanly
     if (renditionRef.current) {
-      applyRenditionStyles(renditionRef.current, theme, fontSize, fontFamily, lineSpacing);
+      try {
+        const loc = renditionRef.current.currentLocation?.();
+        if (loc?.start?.cfi) {
+          currentCfiRef.current = loc.start.cfi;
+        }
+      } catch {}
+      try {
+        renditionRef.current.destroy?.();
+      } catch {}
+      renditionRef.current = null;
     }
-  }, [applyRenditionStyles, fontFamily, fontSize, lineSpacing, theme]);
+    contentSet.clear();
+    container.innerHTML = '';
+
+    const isScrolled = layoutSettings.flowMode === 'scrolled';
+    const rendition = bookInstance.renderTo(container, {
+      width: '100%',
+      height: '100%',
+      flow: isScrolled ? 'scrolled-doc' : 'paginated',
+      manager: isScrolled ? 'continuous' : 'default',
+      spread: !isScrolled && effectiveColumnMode === 'double' ? 'always' : 'none',
+    });
+    renditionRef.current = rendition;
+
+    applyRenditionStyles(rendition, themeRef.current, epubSettingsRef.current);
+
+    rendition.hooks.content.register((contents: any) => {
+      contentSet.add(contents);
+      const doc = contents?.document as Document | undefined;
+      const win = contents?.window as Window | undefined;
+      if (!doc || !win) return;
+
+      injectOverrideIntoDocument(doc, themeRef.current, epubSettingsRef.current);
+
+      const cursorStyleId = 'sayfa-wand-cursor-style';
+      if (!doc.getElementById(cursorStyleId)) {
+        const styleEl = doc.createElement('style');
+        styleEl.id = cursorStyleId;
+        styleEl.textContent = `
+          @media (hover: hover) and (pointer: fine) {
+            html, body {
+              cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='8' cy='8' r='5' fill='%23D4AF37' fill-opacity='0.22'/%3E%3Cpath d='M8 1L9.7 6.3L15 8L9.7 9.7L8 15L6.3 9.7L1 8L6.3 6.3Z' fill='%23FFF5CC' stroke='%239A7214' stroke-width='0.9'/%3E%3Cpath d='M19 14L19.8 16.2L22 17L19.8 17.8L19 20L18.2 17.8L16 17L18.2 16.2Z' fill='%23F3D37A' stroke='%239A7214' stroke-width='0.5'/%3E%3Ccircle cx='14' cy='22' r='1.3' fill='%23E7C97B'/%3E%3C/svg%3E") 8 8, auto;
+            }
+            a, button, [role="button"] {
+              cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='9' cy='9' r='7.5' fill='%23F6D365' fill-opacity='0.45'/%3E%3Cpath d='M9 1L11.2 6.8L17 9L11.2 11.2L9 17L6.8 11.2L1 9L6.8 6.8Z' fill='%23FFF9DC' stroke='%23B8860B' stroke-width='0.9'/%3E%3Cpath d='M22 14L23.1 16.9L26 18L23.1 19.1L22 22L20.9 19.1L18 18L20.9 16.9Z' fill='%23F5D76E' stroke='%239A7214' stroke-width='0.5'/%3E%3Ccircle cx='15' cy='24' r='1.6' fill='%23FFF3C4'/%3E%3Ccircle cx='24' cy='7' r='1.2' fill='%23F3D37A'/%3E%3C/svg%3E") 9 9, pointer;
+            }
+          }
+        `;
+        doc.head?.appendChild(styleEl);
+      }
+
+      let iframeTouchStart: {x: number; y: number; time: number} | null = null;
+      let lastTouchMoved = false;
+
+      const handleIframeKeyDown = (e: KeyboardEvent) => {
+        const target = e.target as HTMLElement | null;
+        if (target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA') return;
+        if (e.key === 'Escape') {
+          if (isBlockedRef.current) return;
+          onCloseRef.current();
+          return;
+        }
+        if (isBlockedRef.current) return;
+        if (layoutSettingsRef.current.flowMode === 'scrolled') return;
+
+        if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
+          e.preventDefault();
+          goNextRef.current();
+        } else if (e.key === 'ArrowLeft' || e.key === 'PageUp') {
+          e.preventDefault();
+          goPrevRef.current();
+        }
+      };
+
+      const handleIframeMouseMove = (e: MouseEvent) => {
+        if (!layoutSettingsRef.current.rulerEnabled) return;
+        const frameEl = win.frameElement as HTMLElement | null;
+        const frameRect = frameEl?.getBoundingClientRect();
+        const absY = (frameRect?.top ?? 0) + e.clientY;
+        if (rulerRafRef.current !== null) return;
+        rulerRafRef.current = window.requestAnimationFrame(() => {
+          rulerRafRef.current = null;
+          setRulerExternalY(absY);
+        });
+      };
+
+      const handleIframeTouchStart = (e: globalThis.TouchEvent) => {
+        const frameEl = win.frameElement as HTMLElement | null;
+        const frameRect = frameEl?.getBoundingClientRect();
+        for (let i = 0; i < e.changedTouches.length; i += 1) {
+          const t = e.changedTouches[i];
+          emitLumosSpark(
+            (frameRect?.left ?? 0) + t.clientX,
+            (frameRect?.top ?? 0) + t.clientY,
+          );
+        }
+
+        lastTouchMoved = false;
+        if (e.touches.length !== 1 || isBlockedRef.current) {
+          iframeTouchStart = null;
+          return;
+        }
+        const sel = win.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          iframeTouchStart = null;
+          return;
+        }
+        iframeTouchStart = {
+          x: e.touches[0].clientX,
+          y: e.touches[0].clientY,
+          time: Date.now(),
+        };
+      };
+
+      const handleIframeTouchEnd = (e: globalThis.TouchEvent) => {
+        const start = iframeTouchStart;
+        iframeTouchStart = null;
+        if (!start || e.changedTouches.length !== 1 || isBlockedRef.current) return;
+
+        const sel = win.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) {
+          lastTouchMoved = true;
+          return;
+        }
+
+        const end = e.changedTouches[0];
+        const dx = end.clientX - start.x;
+        const dy = end.clientY - start.y;
+        const dt = Date.now() - start.time;
+
+        if (Math.abs(dx) > 12 || Math.abs(dy) > 12) {
+          lastTouchMoved = true;
+        }
+
+        if (layoutSettingsRef.current.flowMode === 'scrolled') return;
+
+        if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 500) {
+          if (dx < 0) {
+            goNextRef.current();
+          } else {
+            goPrevRef.current();
+          }
+        }
+      };
+
+      const handleIframeClick = (e: MouseEvent) => {
+        if (lastTouchMoved) {
+          lastTouchMoved = false;
+          return;
+        }
+        if (isBlockedRef.current) return;
+
+        const el = e.target as HTMLElement | null;
+        if (el?.closest('a[href]')) return;
+
+        const sel = win.getSelection();
+        if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+
+        if (layoutSettingsRef.current.flowMode === 'scrolled') {
+          toggleChromeRef.current();
+          return;
+        }
+
+        const frameEl = win.frameElement as HTMLElement | null;
+        const frameRect = frameEl?.getBoundingClientRect();
+        const viewportX = frameRect ? frameRect.left + e.clientX : e.clientX;
+        const ratio = viewportX / Math.max(window.innerWidth, 1);
+
+        if (ratio < 0.25) {
+          goPrevRef.current();
+        } else if (ratio > 0.75) {
+          goNextRef.current();
+        } else {
+          toggleChromeRef.current();
+        }
+      };
+
+      doc.addEventListener('keydown', handleIframeKeyDown);
+      doc.addEventListener('mousemove', handleIframeMouseMove, {passive: true});
+      doc.addEventListener('touchstart', handleIframeTouchStart, {passive: true});
+      doc.addEventListener('touchend', handleIframeTouchEnd, {passive: true});
+      doc.addEventListener('click', handleIframeClick);
+
+      contents.on?.('unload', () => {
+        contentSet.delete(contents);
+        doc.removeEventListener('keydown', handleIframeKeyDown);
+        doc.removeEventListener('mousemove', handleIframeMouseMove);
+        doc.removeEventListener('touchstart', handleIframeTouchStart);
+        doc.removeEventListener('touchend', handleIframeTouchEnd);
+        doc.removeEventListener('click', handleIframeClick);
+      });
+    });
+
+    rendition.on('relocated', (location: any) => {
+      if (!active) return;
+      const cfi = location?.start?.cfi;
+      if (cfi) {
+        currentCfiRef.current = cfi;
+        setCurrentCfi(cfi);
+      }
+
+      let rawPct: number | undefined =
+        typeof location?.start?.percentage === 'number'
+          ? location.start.percentage
+          : typeof location?.percentage === 'number'
+            ? location.percentage
+            : undefined;
+
+      if ((rawPct === undefined || Number.isNaN(rawPct)) && cfi && bookInstance.locations?.length?.() > 0) {
+        try {
+          rawPct = bookInstance.locations.percentageFromCfi(cfi);
+        } catch {}
+      }
+
+      if (typeof rawPct === 'number' && Number.isFinite(rawPct)) {
+        const percent = Math.max(0, Math.min(100, Math.round(rawPct * 100)));
+        setProgressPercent(percent);
+        const computedPage = Math.max(1, Math.round((percent / 100) * totalPages));
+        onProgressRef.current(book.id, computedPage, Date.now(), cfi);
+      } else if (cfi) {
+        onProgressRef.current(book.id, Math.max(1, book.currentPage || 1), Date.now(), cfi);
+      }
+    });
+
+    rendition.on('selected', (cfiRange: string, contents: any) => {
+      try {
+        const range = rendition.getRange(cfiRange);
+        const selectedText = range?.toString().replace(/\s+/g, ' ').trim();
+        if (!selectedText) return;
+
+        const winSel = contents?.window?.getSelection?.() ?? window.getSelection();
+        const selRange = winSel && winSel.rangeCount > 0 ? winSel.getRangeAt(0) : range;
+        const rect = selRange?.getBoundingClientRect?.();
+        if (!rect) return;
+
+        const frameEl = contents?.window?.frameElement as HTMLElement | null;
+        const frameRect = frameEl?.getBoundingClientRect();
+        const absLeft = (frameRect?.left ?? 0) + rect.left;
+        const absTop = (frameRect?.top ?? 0) + rect.top;
+        const absBottom = (frameRect?.top ?? 0) + rect.bottom;
+
+        const halfWidth = 140;
+        const margin = 12;
+        const x = Math.max(
+          halfWidth + margin,
+          Math.min(window.innerWidth - halfWidth - margin, absLeft + rect.width / 2),
+        );
+        const placement: 'above' | 'below' = absTop > 120 ? 'above' : 'below';
+        const y =
+          placement === 'above'
+            ? Math.max(66, absTop - 10)
+            : Math.min(window.innerHeight - 76, absBottom + 10);
+
+        setSelectionPopup({
+          x,
+          y,
+          placement,
+          text: selectedText,
+          cfiRange,
+        });
+      } catch {}
+    });
+
+    void (async () => {
+      try {
+        await rendition.display(currentCfiRef.current || targetCfi || undefined);
+        if (!active) return;
+
+        for (const hl of highlightsRef.current) {
+          if (hl.cfi) {
+            try {
+              rendition.annotations.add(
+                'highlight',
+                hl.cfi,
+                {},
+                undefined,
+                `hl-${hl.color}`,
+                {
+                  fill: getHighlightSwatch(hl.color),
+                  'fill-opacity': '0.38',
+                  'mix-blend-mode': 'multiply',
+                },
+              );
+            } catch {}
+          }
+        }
+        if (active) setIsLoading(false);
+      } catch {
+        if (active) setIsLoading(false);
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bookReadyTick, layoutSettings.flowMode, effectiveColumnMode]);
+
+  useEffect(() => {
+    if (renditionRef.current) {
+      applyRenditionStyles(renditionRef.current, theme, epubSettings);
+    }
+  }, [applyRenditionStyles, epubSettings, theme]);
 
   // Outer Touch Swipe Handlers (e.g. padding margins around iframe)
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
@@ -599,6 +786,7 @@ export function EpubReaderView({
       }
 
       if (isAaOpen || activeDrawer || noteModal || dictionaryWord) return;
+      if (layoutSettings.flowMode === 'scrolled') return;
 
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
         e.preventDefault();
@@ -617,6 +805,7 @@ export function EpubReaderView({
     goNextPage,
     goPrevPage,
     isAaOpen,
+    layoutSettings.flowMode,
     noteModal,
     onClose,
     selectionPopup,
@@ -779,9 +968,64 @@ export function EpubReaderView({
 
             <button
               type="button"
-              onClick={() => setIsAaOpen((v) => !v)}
+              onClick={() => updateLayoutSettings({rulerEnabled: !layoutSettings.rulerEnabled})}
+              aria-pressed={layoutSettings.rulerEnabled}
+              aria-label="Okuma Cetveli"
+              title={layoutSettings.rulerEnabled ? 'Okuma Cetvelini Kapat' : 'Okuma Cetvelini Aç'}
+              className={`inline-flex items-center justify-center min-h-[34px] w-[34px] rounded-lg border transition-colors cursor-pointer ${
+                layoutSettings.rulerEnabled
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Ruler className="w-3.5 h-3.5" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isAaOpen && aaTab === 'night') {
+                  setIsAaOpen(false);
+                } else {
+                  setAaTab('night');
+                  setIsAaOpen(true);
+                }
+              }}
+              aria-label="Okuma Modu ve Gece Koruması"
+              title="Büyücüler için okuma modu / Gece Koruması"
+              className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 py-1.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                isAaOpen && aaTab === 'night'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : screenDimmer > 0 || screenWarmth > 0
+                    ? 'bg-[var(--accent-soft)] border-[var(--accent)] text-[var(--text-primary)]'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              {theme === 'night' || theme === 'amoled' || theme === 'rednight' ? (
+                <Moon className="w-3.5 h-3.5 shrink-0" />
+              ) : (
+                <Sun className="w-3.5 h-3.5 shrink-0" />
+              )}
+              <span className="hidden sm:inline">Gece</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                if (isAaOpen && aaTab === 'typography') {
+                  setIsAaOpen(false);
+                } else {
+                  setAaTab('typography');
+                  setIsAaOpen(true);
+                }
+              }}
               aria-label="Yazı ve Görünüm Ayarları"
-              className="px-2.5 py-1.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-bold cursor-pointer"
+              title="Kindle Görünüm Ayarları (Aa)"
+              className={`min-h-[34px] px-2.5 py-1.5 rounded-lg border text-xs font-bold cursor-pointer transition-colors ${
+                isAaOpen && aaTab === 'typography'
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+              }`}
             >
               Aa
             </button>
@@ -821,7 +1065,32 @@ export function EpubReaderView({
           </div>
         )}
 
-        <div ref={viewerRef} className="relative z-20 w-full h-full md:px-32 lg:px-48" />
+        <div
+          ref={viewerRef}
+          className={`relative z-20 w-full h-full ${
+            isDoubleColumnActive
+              ? 'md:px-10 lg:px-16 max-w-[1440px] mx-auto'
+              : 'md:px-32 lg:px-48'
+          }`}
+        />
+
+        {/* Open-book center spine shadow divider in two-column paginated mode */}
+        {!error && !isLoading && isDoubleColumnActive && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-y-4 left-1/2 -translate-x-1/2 z-30 w-10 flex items-stretch justify-center"
+          >
+            <div
+              className="w-full h-full"
+              style={{
+                background:
+                  theme === 'night' || theme === 'amoled' || theme === 'rednight'
+                    ? 'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(0,0,0,0.45) 48%, rgba(255,255,255,0.08) 50%, rgba(0,0,0,0.45) 52%, rgba(0,0,0,0) 100%)'
+                    : 'linear-gradient(90deg, rgba(0,0,0,0) 0%, rgba(42,32,20,0.12) 48%, rgba(42,32,20,0.2) 50%, rgba(42,32,20,0.1) 52%, rgba(0,0,0,0) 100%)',
+              }}
+            />
+          </div>
+        )}
 
         {pageFlash && (
           <div
@@ -835,11 +1104,27 @@ export function EpubReaderView({
         )}
       </div>
 
-      {/* Low-opacity parchment ink ornaments in left/right margins (hidden on <= 768px) */}
-      {!error && !isLoading && <ReaderMarginOrnaments visible={showMarginOrnaments} />}
+      {/* Low-opacity parchment ink ornaments in left/right margins (hidden in double-column mode) */}
+      {!error && !isLoading && !isDoubleColumnActive && (
+        <ReaderMarginOrnaments visible={showMarginOrnaments} />
+      )}
 
-      {/* Physical z-50 Edge Tap Strips above EPUB iframe (center remains unobstructed) */}
+      {/* Non-blocking Reading Ruler & Focus Mask overlay */}
       {!error && !isLoading && (
+        <ReadingRuler
+          enabled={layoutSettings.rulerEnabled}
+          styleMode={layoutSettings.rulerStyle}
+          heightLines={layoutSettings.rulerHeightLines}
+          yPercent={layoutSettings.rulerYPercent}
+          onYPercentChange={(pct) => updateLayoutSettings({rulerYPercent: pct})}
+          lineHeightPx={epubSettings.fontSize * epubSettings.lineHeight}
+          theme={theme}
+          externalClientY={rulerExternalY}
+        />
+      )}
+
+      {/* Physical z-50 Edge Tap Strips above EPUB iframe (paginated mode only) */}
+      {!error && !isLoading && layoutSettings.flowMode === 'paginated' && (
         <ReaderEdgeControls
           showChrome={showChrome}
           canGoPrev={true}
@@ -986,150 +1271,358 @@ export function EpubReaderView({
 
 
 
-      {/* Aa Settings Flyout */}
+      {/* Kindle-Style Aa Typography & Night Protection Flyout */}
       {isAaOpen && (
         <div
-          className="fixed top-16 right-4 z-[60] w-80 max-w-[calc(100vw-2rem)] max-h-[calc(100dvh-5.5rem)] overflow-y-auto rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] p-5 shadow-2xl space-y-5"
+          className="fixed top-16 right-3 sm:right-4 z-[60] w-[340px] max-w-[calc(100vw-1.5rem)] max-h-[calc(100dvh-5.5rem)] overflow-y-auto rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] p-4 sm:p-5 shadow-2xl space-y-4"
           onClick={(e) => e.stopPropagation()}
         >
-          <div className="flex items-center justify-between">
-            <h2 className="font-display text-sm font-semibold text-[var(--text-primary)]">
-              Görünüm ve Gece Koruması
-            </h2>
+          {/* Header with Tabs */}
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-[var(--border-subtle)]">
+            <div className="inline-flex p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+              <button
+                type="button"
+                onClick={() => setAaTab('typography')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  aaTab === 'typography'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Aa Tipografi
+              </button>
+              <button
+                type="button"
+                onClick={() => setAaTab('night')}
+                className={`px-3 py-1.5 rounded-md text-xs font-semibold transition-colors cursor-pointer ${
+                  aaTab === 'night'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+                }`}
+              >
+                Gece Koruması
+              </button>
+            </div>
             <button
               type="button"
               onClick={() => setIsAaOpen(false)}
-              className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              aria-label="Menüyü kapat"
+              className="p-1.5 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
 
-          <div className="space-y-4">
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]">Okuma Modu</label>
-              <ThemeSwitcher theme={theme} onChange={onThemeChange} variant="grid" />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                <span>Ekran Karartma / Parlaklık Kısıcı</span>
-                <span className="tabular-nums">%{screenDimmer}</span>
+          {aaTab === 'typography' ? (
+            <div className="space-y-4">
+              {/* Kindle Quick Themes */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Sayfa Teması
+                </label>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {KINDLE_QUICK_THEMES.map((opt) => {
+                    const active = theme === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => onThemeChange(opt.id)}
+                        title={opt.label}
+                        className={`flex flex-col items-center gap-1 py-2 px-1 rounded-xl border text-[10px] font-semibold transition-all cursor-pointer ${
+                          active
+                            ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/30 shadow-sm'
+                            : 'border-[var(--border-subtle)] hover:border-[var(--border-strong)]'
+                        }`}
+                        style={{backgroundColor: opt.bg, color: opt.fg}}
+                      >
+                        <span className="text-sm font-serif font-bold leading-none">Aa</span>
+                        <span className="truncate max-w-full leading-tight">{opt.shortLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-              <input
-                type="range"
-                min={0}
-                max={70}
-                value={screenDimmer}
-                onChange={(e) => onDimmerChange(Number(e.target.value))}
-                className="w-full accent-[var(--accent)] cursor-pointer"
-              />
-            </div>
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                <span>Ekran Sıcaklığı (Kehribar)</span>
-                <span className="tabular-nums">%{screenWarmth}</span>
-              </div>
-              <input
-                type="range"
-                min={0}
-                max={90}
-                value={screenWarmth}
-                onChange={(e) => onWarmthChange(Number(e.target.value))}
-                className="w-full accent-amber-500 cursor-pointer"
-              />
-            </div>
-
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
-                <span>Yazı Boyutu</span>
-                <span className="tabular-nums">{fontSize}px</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFontSize((s) => Math.max(14, s - 2))}
-                  className="flex-1 py-1.5 rounded-lg bg-[var(--bg-surface)] text-xs font-bold border border-[var(--border-subtle)] cursor-pointer"
-                >
-                  A-
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFontSize((s) => Math.min(28, s + 2))}
-                  className="flex-1 py-1.5 rounded-lg bg-[var(--bg-surface)] text-sm font-bold border border-[var(--border-subtle)] cursor-pointer"
-                >
-                  A+
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]">Yazı Tipi</label>
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setFontFamily('serif')}
-                  className={`py-2 rounded-xl text-xs font-serif font-medium border cursor-pointer ${
-                    fontFamily === 'serif'
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
-                  }`}
-                >
-                  Serif
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFontFamily('sans')}
-                  className={`py-2 rounded-xl text-xs font-sans font-medium border cursor-pointer ${
-                    fontFamily === 'sans'
-                      ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
-                      : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
-                  }`}
-                >
-                  Sans
-                </button>
-              </div>
-            </div>
-
-            <div className="space-y-1.5">
-              <label className="text-xs font-medium text-[var(--text-secondary)]">Satır Aralığı</label>
-              <div className="grid grid-cols-3 gap-2">
-                {[
-                  {label: 'Sıkı', value: 1.4},
-                  {label: 'Rahat', value: 1.6},
-                  {label: 'Geniş', value: 1.9},
-                ].map((opt) => (
+              {/* Font Family (5 Kindle Fonts) */}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">
+                    Yazı Tipi
+                  </label>
                   <button
-                    key={opt.value}
                     type="button"
-                    onClick={() => setLineSpacing(opt.value)}
-                    className={`py-1.5 rounded-xl text-xs font-medium border cursor-pointer ${
-                      lineSpacing === opt.value
-                        ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
-                        : 'bg-[var(--bg-surface)] border-[var(--border-subtle)]'
-                    }`}
+                    onClick={() => setEpubSettings(DEFAULT_EPUB_SETTINGS)}
+                    className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+                    title="Varsayılan tipografi ayarlarına dön"
                   >
-                    {opt.label}
+                    <RotateCcw className="w-3 h-3" />
+                    <span>Sıfırla</span>
                   </button>
-                ))}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {EPUB_FONT_OPTIONS.map((font) => {
+                    const active = epubSettings.fontFamily === font.id;
+                    return (
+                      <button
+                        key={font.id}
+                        type="button"
+                        onClick={() => updateEpubSettings({fontFamily: font.id as EpubFontId})}
+                        className={`flex flex-col items-start px-3 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                          font.id === 'opendyslexic' ? 'col-span-2' : ''
+                        } ${
+                          active
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-xs'
+                            : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        <span
+                          className="text-sm font-semibold leading-tight"
+                          style={{fontFamily: font.previewStack}}
+                        >
+                          {font.label}
+                        </span>
+                        <span
+                          className={`text-[10px] leading-tight mt-0.5 ${
+                            active ? 'opacity-80' : 'text-[var(--text-muted)]'
+                          }`}
+                        >
+                          {font.category}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
-            </div>
 
-            <button
-              type="button"
-              onClick={onToggleMarginOrnaments}
-              aria-pressed={showMarginOrnaments}
-              className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
-            >
-              <span>Kenar Süslerini Göster/Gizle</span>
-              {showMarginOrnaments ? (
-                <Eye className="w-4 h-4 text-[var(--accent)] shrink-0" />
-              ) : (
-                <EyeOff className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+              {/* Font Size: 12px - 32px with A-/A+ and Range Slider */}
+              <div className="space-y-2">
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                  <span>Yazı Boyutu</span>
+                  <span className="font-semibold tabular-nums text-[var(--text-primary)]">
+                    {epubSettings.fontSize}px
+                  </span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateEpubSettings({
+                        fontSize: Math.max(12, epubSettings.fontSize - 1),
+                      })
+                    }
+                    disabled={epubSettings.fontSize <= 12}
+                    aria-label="Yazı boyutunu küçült"
+                    className="w-10 h-9 rounded-lg bg-[var(--bg-surface)] text-xs font-bold border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
+                  >
+                    A-
+                  </button>
+                  <input
+                    type="range"
+                    min={12}
+                    max={32}
+                    step={1}
+                    value={epubSettings.fontSize}
+                    onChange={(e) => updateEpubSettings({fontSize: Number(e.target.value)})}
+                    aria-label="Yazı boyutu kaydırıcı"
+                    className="flex-1 accent-[var(--accent)] cursor-pointer"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      updateEpubSettings({
+                        fontSize: Math.min(32, epubSettings.fontSize + 1),
+                      })
+                    }
+                    disabled={epubSettings.fontSize >= 32}
+                    aria-label="Yazı boyutunu büyüt"
+                    className="w-10 h-9 rounded-lg bg-[var(--bg-surface)] text-sm font-bold border border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] cursor-pointer disabled:opacity-40"
+                  >
+                    A+
+                  </button>
+                </div>
+              </div>
+
+              {/* Line Height: Sıkı (1.2), Normal (1.5), Geniş (1.8) */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Satır Aralığı
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {EPUB_LINE_HEIGHT_OPTIONS.map((opt) => {
+                    const active = epubSettings.lineHeight === opt.value;
+                    return (
+                      <button
+                        key={opt.value}
+                        type="button"
+                        onClick={() =>
+                          updateEpubSettings({lineHeight: opt.value as EpubLineHeight})
+                        }
+                        className={`py-2 px-1 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                            : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {opt.label}{' '}
+                        <span className="text-[10px] opacity-75 tabular-nums">({opt.value})</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Margins: Dar, Orta, Geniş */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Sayfa Kenar Boşlukları
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {EPUB_MARGIN_OPTIONS.map((opt) => {
+                    const active = epubSettings.margin === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateEpubSettings({margin: opt.id as EpubMarginId})}
+                        className={`py-2 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                            : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {opt.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Text Alignment: Justify vs Left */}
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Metin Hizalama
+                </label>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {EPUB_ALIGN_OPTIONS.map((opt) => {
+                    const active = epubSettings.textAlign === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={() => updateEpubSettings({textAlign: opt.id as EpubAlignId})}
+                        className={`inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium border transition-all cursor-pointer ${
+                          active
+                            ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                            : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)]'
+                        }`}
+                      >
+                        {opt.id === 'justify' ? (
+                          <AlignJustify className="w-3.5 h-3.5 shrink-0" />
+                        ) : (
+                          <AlignLeft className="w-3.5 h-3.5 shrink-0" />
+                        )}
+                        <span>{opt.label}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Page Layout (Single/Double Column, Paginated/Scrolled) & Reading Ruler */}
+              <ReaderLayoutControls
+                layout={layoutSettings}
+                onChange={updateLayoutSettings}
+                viewportWidth={viewportWidth}
+              />
+
+              {/* Quick Eye Protection Dimmer & Warmth link */}
+              <button
+                type="button"
+                onClick={onToggleMarginOrnaments}
+                aria-pressed={showMarginOrnaments}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--bg-hover)]"
+              >
+                <span>Kenar Süslerini Göster/Gizle</span>
+                {showMarginOrnaments ? (
+                  <Eye className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                ) : (
+                  <EyeOff className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                )}
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="space-y-1.5">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
+                  Büyücüler İçin Okuma Modu
+                </label>
+                <ThemeSwitcher theme={theme} onChange={onThemeChange} variant="grid" />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                  <span>Ekran Karartma / Parlaklık Kısıcı</span>
+                  <span className="tabular-nums font-semibold text-[var(--text-primary)]">
+                    %{screenDimmer}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={70}
+                  value={screenDimmer}
+                  onChange={(e) => onDimmerChange(Number(e.target.value))}
+                  className="w-full accent-[var(--accent)] cursor-pointer"
+                />
+              </div>
+
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+                  <span>Ekran Sıcaklığı (Kehribar)</span>
+                  <span className="tabular-nums font-semibold text-[var(--text-primary)]">
+                    %{screenWarmth}
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={90}
+                  value={screenWarmth}
+                  onChange={(e) => onWarmthChange(Number(e.target.value))}
+                  className="w-full accent-amber-500 cursor-pointer"
+                />
+              </div>
+
+              {(screenDimmer > 0 || screenWarmth > 0) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDimmerChange(0);
+                    onWarmthChange(0);
+                  }}
+                  className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>Karartma ve Sıcaklığı Sıfırla</span>
+                </button>
               )}
-            </button>
-          </div>
+
+              <button
+                type="button"
+                onClick={onToggleMarginOrnaments}
+                aria-pressed={showMarginOrnaments}
+                className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--bg-hover)]"
+              >
+                <span>Kenar Süslerini Göster/Gizle</span>
+                {showMarginOrnaments ? (
+                  <Eye className="w-4 h-4 text-[var(--accent)] shrink-0" />
+                ) : (
+                  <EyeOff className="w-4 h-4 text-[var(--text-muted)] shrink-0" />
+                )}
+              </button>
+            </div>
+          )}
         </div>
       )}
 

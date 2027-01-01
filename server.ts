@@ -459,9 +459,32 @@ self.addEventListener('activate', function (event) {
       server: {
         middlewareMode: true,
         hmr: false,
+        ws: false,
       },
       appType: 'spa',
     });
+
+    // Serve Vite's genuine client module with HMR WebSocket transport disabled
+    // so proxy previews do not throw "WebSocket closed without opened." errors.
+    app.get('/@vite/client', async (_req, res, next) => {
+      try {
+        const result = await vite.transformRequest('/@vite/client');
+        if (!result?.code) {
+          next();
+          return;
+        }
+        const safeCode = result.code.replace(
+          /transport\.connect\(createHMRHandler\(handleMessage\)\);/g,
+          '/* HMR WebSocket disabled in preview proxy */',
+        );
+        res.type('application/javascript');
+        res.setHeader('Cache-Control', 'no-store');
+        res.send(safeCode);
+      } catch {
+        next();
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distPath = path.resolve(__dirname, 'dist');

@@ -1,4 +1,4 @@
-export type ThemeMode = 'cream' | 'night' | 'day' | 'amoled' | 'rednight';
+export type ThemeMode = 'cream' | 'sepia' | 'day' | 'lowcontrast' | 'night' | 'amoled' | 'rednight';
 
 export type HogwartsHouseId = 'gryffindor' | 'slytherin' | 'ravenclaw' | 'hufflepuff';
 

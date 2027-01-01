@@ -1,88 +1,73 @@
+import JSZip from 'jszip';
+
 declare global {
   interface Window {
     JSZip?: any;
-    ePub?: (bookData: ArrayBuffer | string, options?: any) => any;
   }
 }
 
-const JSZIP_CDNS = [
-  'https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js',
-  'https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js',
-];
+type EpubFactory = (bookData: ArrayBuffer | string, options?: any) => any;
 
-const EPUBJS_CDNS = [
-  'https://cdnjs.cloudflare.com/ajax/libs/epub.js/0.3.93/epub.min.js',
-  'https://cdn.jsdelivr.net/npm/epubjs@0.3.93/dist/epub.min.js',
-];
+let epubLoaderPromise: Promise<EpubFactory> | null = null;
 
-let epubLoaderPromise: Promise<NonNullable<Window['ePub']>> | null = null;
-
-function loadScript(src: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const existing = document.querySelector(`script[src="${src}"]`) as HTMLScriptElement | null;
-    if (existing) {
-      if (existing.dataset.loaded === 'true') {
-        resolve();
-        return;
-      }
-      existing.addEventListener('load', () => resolve(), {once: true});
-      existing.addEventListener('error', () => reject(new Error(`Script yüklenemedi: ${src}`)), {once: true});
-      return;
-    }
-
-    const script = document.createElement('script');
-    script.src = src;
-    script.async = true;
-    script.crossOrigin = 'anonymous';
-    script.referrerPolicy = 'no-referrer';
-    script.onload = () => {
-      script.dataset.loaded = 'true';
-      resolve();
-    };
-    script.onerror = () => reject(new Error(`Script yüklenemedi: ${src}`));
-    document.head.appendChild(script);
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = window.setTimeout(() => {
+      reject(new Error(message));
+    }, ms);
+    promise.then(
+      (value) => {
+        window.clearTimeout(timer);
+        resolve(value);
+      },
+      (err) => {
+        window.clearTimeout(timer);
+        reject(err);
+      },
+    );
   });
 }
 
-async function ensureSequentialLibraries(): Promise<NonNullable<Window['ePub']>> {
-  // 1) Guarantee JSZip is loaded BEFORE EPUB.js
-  if (!window.JSZip) {
-    for (const url of JSZIP_CDNS) {
-      try {
-        await loadScript(url);
-        if (window.JSZip) break;
-      } catch {}
-    }
+async function loadBundledEpubLib(): Promise<EpubFactory> {
+  if (typeof window !== 'undefined' && !window.JSZip) {
+    window.JSZip = JSZip;
   }
 
-  if (!window.JSZip) {
-    throw new Error('JSZip kütüphanesi yüklenemedi. İnternet bağlantınızı kontrol edin.');
+  const mod: any = await import('epubjs');
+  const candidate = mod?.default ?? mod?.ePub ?? mod;
+  const globalEpub = typeof window !== 'undefined' ? (window as any).ePub : undefined;
+  const factory: EpubFactory | undefined =
+    typeof candidate === 'function'
+      ? candidate
+      : typeof candidate?.default === 'function'
+        ? candidate.default
+        : typeof globalEpub === 'function'
+          ? globalEpub
+          : undefined;
+
+  if (!factory) {
+    throw new Error('EPUB okuyucu motoru başlatılamadı.');
   }
 
-  // 2) Load EPUB.js after JSZip is ready
-  if (!window.ePub) {
-    for (const url of EPUBJS_CDNS) {
-      try {
-        await loadScript(url);
-        if (window.ePub) break;
-      } catch {}
-    }
+  if (typeof window !== 'undefined' && typeof (window as any).ePub !== 'function') {
+    (window as any).ePub = factory;
   }
 
-  if (!window.ePub) {
-    throw new Error('EPUB.js kütüphanesi yüklenemedi. İnternet bağlantınızı kontrol edin.');
-  }
-
-  return window.ePub;
+  return factory;
 }
 
-export function getEpubLib(): Promise<NonNullable<Window['ePub']>> {
-  if (typeof window !== 'undefined' && window.JSZip && window.ePub) {
-    return Promise.resolve(window.ePub);
+export function getEpubLib(): Promise<EpubFactory> {
+  if (typeof window !== 'undefined' && typeof (window as any).ePub === 'function') {
+    if (!window.JSZip) window.JSZip = JSZip;
+    return Promise.resolve((window as any).ePub as EpubFactory);
   }
 
   if (!epubLoaderPromise) {
-    epubLoaderPromise = ensureSequentialLibraries().catch((err) => {
+    epubLoaderPromise = withTimeout(
+      loadBundledEpubLib(),
+      15000,
+      'EPUB okuyucu motoru yüklenirken zaman aşımına uğradı.',
+    ).catch((err) => {
       epubLoaderPromise = null;
       throw err;
     });
@@ -179,49 +164,223 @@ export function generateEpubFallbackCover(title: string, author?: string): strin
   }
 }
 
+function resolveZipPath(baseDir: string, relativePath: string): string {
+  const cleaned = relativePath.split('#')[0].split('?')[0].trim();
+  const decoded = (() => {
+    try {
+      return decodeURIComponent(cleaned);
+    } catch {
+      return cleaned;
+    }
+  })();
+
+  if (decoded.startsWith('/')) {
+    return decoded.replace(/^\/+/, '');
+  }
+
+  const combined = baseDir ? `${baseDir}/${decoded}` : decoded;
+  const parts = combined.split('/');
+  const resolved: string[] = [];
+  for (const part of parts) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      resolved.pop();
+    } else {
+      resolved.push(part);
+    }
+  }
+  return resolved.join('/');
+}
+
+function findZipEntry(zip: JSZip, targetPath: string): JSZip.JSZipObject | null {
+  const direct = zip.file(targetPath);
+  if (direct) return direct;
+
+  const normalized = targetPath.replace(/^\/+/, '').toLowerCase();
+  let matched: JSZip.JSZipObject | null = null;
+  zip.forEach((relativePath, file) => {
+    if (matched || file.dir) return;
+    if (relativePath.replace(/^\/+/, '').toLowerCase() === normalized) {
+      matched = file;
+    }
+  });
+  return matched;
+}
+
+function getFirstText(doc: Document, localName: string): string | null {
+  const nodes = doc.getElementsByTagName('*');
+  for (let i = 0; i < nodes.length; i += 1) {
+    const el = nodes[i];
+    if (el.localName === localName || el.nodeName.toLowerCase().endsWith(`:${localName}`)) {
+      const text = el.textContent?.trim();
+      if (text) return text;
+    }
+  }
+  return null;
+}
+
+function guessImageMime(path: string, declaredType?: string | null): string {
+  if (declaredType && declaredType.startsWith('image/')) return declaredType;
+  const lower = path.toLowerCase();
+  if (lower.endsWith('.png')) return 'image/png';
+  if (lower.endsWith('.webp')) return 'image/webp';
+  if (lower.endsWith('.gif')) return 'image/gif';
+  if (lower.endsWith('.svg')) return 'image/svg+xml';
+  return 'image/jpeg';
+}
+
+async function parseEpubArchive(
+  buffer: ArrayBuffer,
+  fileName: string,
+): Promise<{title: string; author?: string; totalPages: number; coverDataUrl: string | null}> {
+  const defaultTitle =
+    fileName.replace(/\.epub$/i, '').replace(/[_-]+/g, ' ').trim() || 'Adsız EPUB Kitap';
+
+  const zip = await JSZip.loadAsync(buffer.slice(0));
+  const parser = new DOMParser();
+
+  // 1) Locate OPF package file via META-INF/container.xml
+  let opfPath: string | null = null;
+  const containerEntry = findZipEntry(zip, 'META-INF/container.xml');
+  if (containerEntry) {
+    const containerXml = await containerEntry.async('text');
+    const containerDoc = parser.parseFromString(containerXml, 'application/xml');
+    const rootfiles = containerDoc.getElementsByTagName('*');
+    for (let i = 0; i < rootfiles.length; i += 1) {
+      const el = rootfiles[i];
+      if (el.localName === 'rootfile') {
+        const candidate = el.getAttribute('full-path');
+        if (candidate) {
+          opfPath = candidate.replace(/^\/+/, '');
+          break;
+        }
+      }
+    }
+  }
+
+  // Fallback: pick first .opf file anywhere in the archive
+  if (!opfPath) {
+    zip.forEach((relativePath, file) => {
+      if (!opfPath && !file.dir && relativePath.toLowerCase().endsWith('.opf')) {
+        opfPath = relativePath;
+      }
+    });
+  }
+
+  let title = defaultTitle;
+  let author = 'Bilinmeyen Yazar';
+  let totalPages = 40;
+  let coverDataUrl: string | null = null;
+
+  const opfEntry = opfPath ? findZipEntry(zip, opfPath) : null;
+  if (opfEntry && opfPath) {
+    const opfXml = await opfEntry.async('text');
+    const opfDoc = parser.parseFromString(opfXml, 'application/xml');
+
+    const parsedTitle = getFirstText(opfDoc, 'title');
+    if (parsedTitle) title = parsedTitle;
+
+    const parsedAuthor = getFirstText(opfDoc, 'creator');
+    if (parsedAuthor) author = parsedAuthor;
+
+    // Count spine items for approximate page estimate
+    let spineCount = 0;
+    const allEls = opfDoc.getElementsByTagName('*');
+    let coverMetaId: string | null = null;
+
+    interface ManifestItem {
+      id: string;
+      href: string;
+      mediaType: string;
+      properties: string;
+    }
+    const manifestItems: ManifestItem[] = [];
+
+    for (let i = 0; i < allEls.length; i += 1) {
+      const el = allEls[i];
+      const name = el.localName;
+      if (name === 'itemref') {
+        spineCount += 1;
+      } else if (name === 'meta' && el.getAttribute('name') === 'cover') {
+        coverMetaId = el.getAttribute('content');
+      } else if (name === 'item') {
+        const id = el.getAttribute('id') ?? '';
+        const href = el.getAttribute('href') ?? '';
+        const mediaType = el.getAttribute('media-type') ?? '';
+        const properties = el.getAttribute('properties') ?? '';
+        if (href) {
+          manifestItems.push({id, href, mediaType, properties});
+        }
+      }
+    }
+
+    if (spineCount > 0) {
+      totalPages = Math.max(25, spineCount * 6);
+    }
+
+    // Locate cover manifest item (EPUB 2 meta[name=cover], EPUB 3 properties=cover-image, or heuristic)
+    const coverItem =
+      (coverMetaId
+        ? manifestItems.find(
+            (item) => item.id === coverMetaId && item.mediaType.startsWith('image/'),
+          )
+        : undefined) ??
+      manifestItems.find(
+        (item) =>
+          item.properties.split(/\s+/).includes('cover-image') &&
+          item.mediaType.startsWith('image/'),
+      ) ??
+      manifestItems.find(
+        (item) =>
+          item.mediaType.startsWith('image/') &&
+          (item.id.toLowerCase().includes('cover') || item.href.toLowerCase().includes('cover')),
+      );
+
+    if (coverItem) {
+      const slashIdx = opfPath.lastIndexOf('/');
+      const baseDir = slashIdx >= 0 ? opfPath.slice(0, slashIdx) : '';
+      const coverPath = resolveZipPath(baseDir, coverItem.href);
+      const coverEntry = findZipEntry(zip, coverPath);
+      if (coverEntry) {
+        try {
+          const base64 = await coverEntry.async('base64');
+          // Skip excessively large raw covers so IndexedDB metadata stays lightweight
+          if (base64 && base64.length < 3_500_000) {
+            const mime = guessImageMime(coverPath, coverItem.mediaType);
+            coverDataUrl = `data:${mime};base64,${base64}`;
+          }
+        } catch {}
+      }
+    }
+  } else {
+    // Minimal fallback count if OPF is missing
+    let htmlCount = 0;
+    zip.forEach((relativePath, file) => {
+      if (!file.dir && /\.(xhtml|html|htm)$/i.test(relativePath)) {
+        htmlCount += 1;
+      }
+    });
+    totalPages = Math.max(25, (htmlCount || 10) * 6);
+  }
+
+  return {title, author, totalPages, coverDataUrl};
+}
+
+/**
+ * Extracts EPUB metadata, approximate page count, and embedded cover directly from the local ZIP archive
+ * using bundled JSZip — zero external CDN dependency, fast, and immune to epub.js hanging on book.ready.
+ */
 export async function extractEpubInfoAndCover(
   buffer: ArrayBuffer,
   fileName: string,
 ): Promise<{title: string; author?: string; totalPages: number; coverDataUrl: string | null}> {
-  const ePub = await getEpubLib();
-  const book = ePub(buffer);
-
-  try {
-    await book.ready;
-
-    let title = fileName.replace(/\.epub$/i, '').replace(/[_-]+/g, ' ').trim() || 'Adsız EPUB Kitap';
-    let author = 'Bilinmeyen Yazar';
-
-    try {
-      const meta = await book.loaded.metadata;
-      if (meta?.title && String(meta.title).trim()) title = String(meta.title).trim();
-      if (meta?.creator && String(meta.creator).trim()) author = String(meta.creator).trim();
-    } catch {}
-
-    let coverDataUrl: string | null = null;
-    try {
-      const coverUrl = await book.coverUrl();
-      if (coverUrl) {
-        const resp = await fetch(coverUrl);
-        if (resp.ok) {
-          const blob = await resp.blob();
-          coverDataUrl = await new Promise<string | null>((resolve) => {
-            const reader = new FileReader();
-            reader.onloadend = () => resolve(typeof reader.result === 'string' ? reader.result : null);
-            reader.onerror = () => resolve(null);
-            reader.readAsDataURL(blob);
-          });
-        }
-      }
-    } catch {}
-
-    const spineCount = book.spine?.length || 40;
-    const totalPages = Math.max(25, spineCount * 6);
-
-    return {title, author, totalPages, coverDataUrl};
-  } finally {
-    try {
-      book.destroy?.();
-    } catch {}
+  if (!buffer || buffer.byteLength === 0) {
+    throw new Error('Seçilen EPUB dosyası boş.');
   }
+
+  return withTimeout(
+    parseEpubArchive(buffer, fileName),
+    15000,
+    'EPUB dosyası ayrıştırılırken zaman aşımına uğradı. Dosya bozuk veya şifreli olabilir.',
+  );
 }

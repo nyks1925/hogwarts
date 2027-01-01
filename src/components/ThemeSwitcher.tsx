@@ -1,4 +1,4 @@
-import {BookOpen, Eclipse, Flame, Moon, Sparkles, Sun} from 'lucide-react';
+import {BookOpen, Contrast, Eclipse, Flame, Moon, ScrollText, Sparkles, Sun} from 'lucide-react';
 import type {ThemeMode} from '../types';
 
 interface ThemeSwitcherProps {
@@ -19,33 +19,53 @@ export const THEME_OPTIONS: Array<{
   Icon: typeof Sun;
 }> = [
   {
+    id: 'day',
+    label: 'Gündüz · Beyaz',
+    spellLabel: 'Lumos',
+    subtitle: 'Kindle Gündüz · Lumos',
+    title: 'Gündüz (Beyaz) — #FFFFFF / #111111',
+    bgSwatch: '#FFFFFF',
+    fgSwatch: '#111111',
+    Icon: Sun,
+  },
+  {
+    id: 'sepia',
+    label: 'Sepya · Kindle',
+    spellLabel: 'Lumos',
+    subtitle: 'Kağıt Tonu · Lumos',
+    title: 'Sepya (Kindle Kağıt Tonu) — #FBF0D9 / #5F4B32',
+    bgSwatch: '#FBF0D9',
+    fgSwatch: '#5F4B32',
+    Icon: ScrollText,
+  },
+  {
     id: 'cream',
     label: 'Krem · Lumos',
     spellLabel: 'Lumos',
-    subtitle: 'Kağıt Tonu · Lumos',
+    subtitle: 'Yumuşak Kağıt · Lumos',
     title: 'Krem / Kağıt Modu (Lumos)',
     bgSwatch: '#F4EFE6',
     fgSwatch: '#2A241D',
     Icon: BookOpen,
   },
   {
-    id: 'day',
-    label: 'Gündüz · Lumos',
+    id: 'lowcontrast',
+    label: 'Düşük Kontrast',
     spellLabel: 'Lumos',
-    subtitle: 'Aydınlık · Lumos',
-    title: 'Gündüz Modu (Lumos)',
-    bgSwatch: '#FFFFFF',
-    fgSwatch: '#171A20',
-    Icon: Sun,
+    subtitle: 'Açık Gri · Göz Dostu',
+    title: 'Düşük Kontrast (Açık Gri) — #E5E5E5 / #222222',
+    bgSwatch: '#E5E5E5',
+    fgSwatch: '#222222',
+    Icon: Contrast,
   },
   {
     id: 'night',
     label: 'Gece · Nox',
     spellLabel: 'Nox',
-    subtitle: 'Yumuşak Koyu · Nox',
-    title: 'Gece Modu (Nox)',
-    bgSwatch: '#13161B',
-    fgSwatch: '#E7E4DC',
+    subtitle: 'Karanlık Mod · Nox',
+    title: 'Gece (Karanlık Mod) — #121212 / #E0E0E0',
+    bgSwatch: '#121212',
+    fgSwatch: '#E0E0E0',
     Icon: Moon,
   },
   {
@@ -77,18 +97,19 @@ interface LumosNoxToggleProps {
 }
 
 export function LumosNoxToggle({theme, onChange, variant = 'reader'}: LumosNoxToggleProps) {
-  const isLumos = theme === 'cream' || theme === 'day';
+  const isLumos = theme === 'cream' || theme === 'sepia' || theme === 'day' || theme === 'lowcontrast';
   const isNox = !isLumos;
 
   const activateLumos = () => {
-    onChange(theme === 'day' ? 'day' : 'cream');
+    if (isLumos) return;
+    onChange('sepia');
   };
 
   const activateNox = () => {
-    if (theme === 'night' || theme === 'rednight') {
+    if (theme === 'night' || theme === 'rednight' || theme === 'amoled') {
       onChange(theme);
     } else {
-      onChange('amoled');
+      onChange('night');
     }
   };
 

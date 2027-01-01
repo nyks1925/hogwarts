@@ -7,6 +7,64 @@
   --font-lore: "Crimson Pro", Georgia, serif;
 }
 
+/* Kindle-style web font declarations (local /fonts/ files with graceful fallbacks) */
+@font-face {
+  font-family: "Bookerly";
+  src: local("Bookerly"), local("Bookerly Regular"),
+       url("/fonts/Bookerly-Regular.woff2") format("woff2"),
+       url("/fonts/Bookerly-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Bookerly";
+  src: local("Bookerly Bold"),
+       url("/fonts/Bookerly-Bold.woff2") format("woff2"),
+       url("/fonts/Bookerly-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Amazon Ember";
+  src: local("Amazon Ember"), local("Amazon Ember Regular"),
+       url("/fonts/AmazonEmber-Regular.woff2") format("woff2"),
+       url("/fonts/AmazonEmber-Regular.ttf") format("truetype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Amazon Ember";
+  src: local("Amazon Ember Bold"),
+       url("/fonts/AmazonEmber-Bold.woff2") format("woff2"),
+       url("/fonts/AmazonEmber-Bold.ttf") format("truetype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenDyslexic";
+  src: local("OpenDyslexic"), local("OpenDyslexic3"),
+       url("/fonts/OpenDyslexic-Regular.woff2") format("woff2"),
+       url("https://cdn.jsdelivr.net/gh/antijingoist/opendyslexic@master/compiled/OpenDyslexic-Regular.woff2") format("woff2"),
+       url("https://cdn.jsdelivr.net/npm/open-dyslexic@1.0.3/otf/OpenDyslexic-Regular.otf") format("opentype");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "OpenDyslexic";
+  src: local("OpenDyslexic Bold"), local("OpenDyslexic3 Bold"),
+       url("/fonts/OpenDyslexic-Bold.woff2") format("woff2"),
+       url("https://cdn.jsdelivr.net/gh/antijingoist/opendyslexic@master/compiled/OpenDyslexic-Bold.woff2") format("woff2"),
+       url("https://cdn.jsdelivr.net/npm/open-dyslexic@1.0.3/otf/OpenDyslexic-Bold.otf") format("opentype");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* Eye-friendly semantic theme tokens: Gündüz (day), Krem/Kağıt (cream), Gece (night) */
 :root,
 [data-theme="cream"] {
@@ -34,53 +92,103 @@
   color-scheme: light;
 }
 
+[data-theme="sepia"] {
+  --bg-canvas: #fbf0d9;
+  --bg-surface: #f2e4c6;
+  --bg-elevated: #fff8ea;
+  --bg-bar: rgba(251, 240, 217, 0.92);
+  --bg-hover: #ead9b6;
+  --bg-track: #dfcca4;
+  --text-primary: #5f4b32;
+  --text-secondary: #7c6649;
+  --text-muted: #978263;
+  --border-subtle: rgba(95, 75, 50, 0.14);
+  --border-strong: rgba(95, 75, 50, 0.24);
+  --accent: #7a4f1e;
+  --accent-hover: #613d15;
+  --accent-fg: #fff8ea;
+  --accent-soft: rgba(122, 79, 30, 0.12);
+  --danger: #a63d35;
+  --danger-soft: rgba(166, 61, 53, 0.1);
+  --book-shadow: 0 12px 26px -10px rgba(95, 75, 50, 0.28), 0 3px 8px -2px rgba(95, 75, 50, 0.14);
+  --page-shadow: 0 18px 46px -18px rgba(95, 75, 50, 0.26), 0 2px 10px rgba(95, 75, 50, 0.08);
+  --pdf-filter: sepia(0.28) brightness(0.96) contrast(0.95);
+  --pdf-backdrop: #efe2c4;
+  color-scheme: light;
+}
+
 [data-theme="day"] {
-  --bg-canvas: #f7f8fa;
-  --bg-surface: #eef0f4;
+  --bg-canvas: #ffffff;
+  --bg-surface: #f3f4f6;
   --bg-elevated: #ffffff;
-  --bg-bar: rgba(255, 255, 255, 0.9);
-  --bg-hover: #e5e8ee;
+  --bg-bar: rgba(255, 255, 255, 0.92);
+  --bg-hover: #e7e9ee;
   --bg-track: #dde1e8;
-  --text-primary: #171a20;
-  --text-secondary: #58606d;
-  --text-muted: #767f8e;
-  --border-subtle: rgba(23, 26, 32, 0.09);
-  --border-strong: rgba(23, 26, 32, 0.18);
+  --text-primary: #111111;
+  --text-secondary: #4e5561;
+  --text-muted: #707784;
+  --border-subtle: rgba(17, 17, 17, 0.1);
+  --border-strong: rgba(17, 17, 17, 0.2);
   --accent: #1d3c5e;
   --accent-hover: #152e4a;
   --accent-fg: #ffffff;
-  --accent-soft: rgba(29, 60, 94, 0.09);
+  --accent-soft: rgba(29, 60, 94, 0.1);
   --danger: #b4362d;
   --danger-soft: rgba(180, 54, 45, 0.09);
   --book-shadow: 0 12px 26px -10px rgba(17, 24, 39, 0.22), 0 3px 8px -2px rgba(17, 24, 39, 0.1);
   --page-shadow: 0 18px 48px -18px rgba(17, 24, 39, 0.2), 0 2px 10px rgba(17, 24, 39, 0.06);
   --pdf-filter: none;
-  --pdf-backdrop: #e9ecf1;
+  --pdf-backdrop: #f0f2f5;
+  color-scheme: light;
+}
+
+[data-theme="lowcontrast"] {
+  --bg-canvas: #e5e5e5;
+  --bg-surface: #d8d8d8;
+  --bg-elevated: #efefef;
+  --bg-bar: rgba(229, 229, 229, 0.94);
+  --bg-hover: #cecece;
+  --bg-track: #c4c4c4;
+  --text-primary: #222222;
+  --text-secondary: #4d4d4d;
+  --text-muted: #686868;
+  --border-subtle: rgba(34, 34, 34, 0.14);
+  --border-strong: rgba(34, 34, 34, 0.24);
+  --accent: #2a4d57;
+  --accent-hover: #203d45;
+  --accent-fg: #f4f4f4;
+  --accent-soft: rgba(42, 77, 87, 0.14);
+  --danger: #a63d35;
+  --danger-soft: rgba(166, 61, 53, 0.1);
+  --book-shadow: 0 12px 26px -10px rgba(0, 0, 0, 0.22), 0 3px 8px -2px rgba(0, 0, 0, 0.12);
+  --page-shadow: 0 18px 44px -18px rgba(0, 0, 0, 0.22), 0 2px 10px rgba(0, 0, 0, 0.08);
+  --pdf-filter: brightness(0.92) contrast(0.9);
+  --pdf-backdrop: #d6d6d6;
   color-scheme: light;
 }
 
 [data-theme="night"] {
-  --bg-canvas: #13161b;
-  --bg-surface: #1b1f26;
-  --bg-elevated: #222730;
-  --bg-bar: rgba(19, 22, 27, 0.92);
-  --bg-hover: #292f3a;
-  --bg-track: #2e3541;
-  --text-primary: #e7e4dc;
-  --text-secondary: #a1a6b0;
-  --text-muted: #7e8490;
-  --border-subtle: rgba(231, 228, 220, 0.09);
-  --border-strong: rgba(231, 228, 220, 0.18);
+  --bg-canvas: #121212;
+  --bg-surface: #1b1b1b;
+  --bg-elevated: #232323;
+  --bg-bar: rgba(18, 18, 18, 0.92);
+  --bg-hover: #2c2c2c;
+  --bg-track: #343434;
+  --text-primary: #e0e0e0;
+  --text-secondary: #a8a8a8;
+  --text-muted: #828282;
+  --border-subtle: rgba(224, 224, 224, 0.1);
+  --border-strong: rgba(224, 224, 224, 0.2);
   --accent: #7ab0bf;
   --accent-hover: #91c2d0;
-  --accent-fg: #0f1419;
-  --accent-soft: rgba(122, 176, 191, 0.15);
+  --accent-fg: #121212;
+  --accent-soft: rgba(122, 176, 191, 0.16);
   --danger: #e27870;
   --danger-soft: rgba(226, 120, 112, 0.14);
   --book-shadow: 0 14px 30px -10px rgba(0, 0, 0, 0.65), 0 4px 10px -2px rgba(0, 0, 0, 0.45);
   --page-shadow: 0 18px 50px -16px rgba(0, 0, 0, 0.72), 0 2px 10px rgba(0, 0, 0, 0.4);
   --pdf-filter: invert(0.92) hue-rotate(180deg) contrast(0.9);
-  --pdf-backdrop: #0e1014;
+  --pdf-backdrop: #0b0b0b;
   color-scheme: dark;
 }
 
@@ -873,33 +981,47 @@ input[type="range"].reader-scrubber::-moz-range-thumb {
 }
 
 /* ============================================================================
-   2. READER MARGIN PHOTO BACKDROP (Low-Opacity & Smooth Inward Edge Fade)
+   2. READER MARGIN PHOTO BACKDROP (Clear Yet Eye-Friendly & Inward Edge Fade)
    ============================================================================ */
 .reader-margin-ornaments {
-  opacity: 0.08;
+  opacity: 0.14;
   transition: opacity 220ms ease;
 }
 
 @media (min-width: 768px) {
   .reader-margin-ornaments {
-    opacity: 0.14;
+    opacity: 0.25;
+  }
+}
+
+@media (min-width: 1280px) {
+  .reader-margin-ornaments {
+    opacity: 0.30;
   }
 }
 
 [data-theme="night"] .reader-margin-ornaments,
 [data-theme="amoled"] .reader-margin-ornaments,
 [data-theme="rednight"] .reader-margin-ornaments {
-  opacity: 0.09;
+  opacity: 0.16;
+}
+
+@media (min-width: 1024px) {
+  [data-theme="night"] .reader-margin-ornaments,
+  [data-theme="amoled"] .reader-margin-ornaments,
+  [data-theme="rednight"] .reader-margin-ornaments {
+    opacity: 0.21;
+  }
 }
 
 .reader-margin-left-strip {
-  -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 0.95) 42%, transparent 100%);
-  mask-image: linear-gradient(to right, rgba(0, 0, 0, 0.95) 42%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to right, rgba(0, 0, 0, 1) 52%, transparent 100%);
+  mask-image: linear-gradient(to right, rgba(0, 0, 0, 1) 52%, transparent 100%);
 }
 
 .reader-margin-right-strip {
-  -webkit-mask-image: linear-gradient(to left, rgba(0, 0, 0, 0.95) 42%, transparent 100%);
-  mask-image: linear-gradient(to left, rgba(0, 0, 0, 0.95) 42%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to left, rgba(0, 0, 0, 1) 52%, transparent 100%);
+  mask-image: linear-gradient(to left, rgba(0, 0, 0, 1) 52%, transparent 100%);
 }
 
 @keyframes inkFootstepBlink {

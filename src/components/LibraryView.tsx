@@ -193,6 +193,7 @@ export function LibraryView({
   importStatus,
   errorMessage,
   onDismissError,
+  isDraggingFile,
 }: LibraryViewProps) {
   const fileInputRef = useRef<HTMLInputElement>(null);
   const accioInputRef = useRef<HTMLInputElement>(null);
@@ -514,6 +515,23 @@ export function LibraryView({
       <div className="magic-hall-vignette" aria-hidden="true" />
       <div className="hearth-glow-corner" aria-hidden="true" />
 
+      {isDraggingFile && (
+        <div
+          aria-live="polite"
+          className="fixed inset-0 z-[80] pointer-events-none flex items-center justify-center bg-[#0B0705]/75 backdrop-blur-sm p-6"
+        >
+          <div className="max-w-md w-full rounded-2xl border-2 border-dashed border-[#D4AF37] bg-[#1B100B]/95 px-8 py-10 text-center space-y-3 shadow-2xl">
+            <BookOpen className="w-10 h-10 mx-auto text-[#D4AF37]" />
+            <p className="font-magic text-lg font-bold text-[#F5E3BA]">
+              Büyülü Eserinizi Bırakın
+            </p>
+            <p className="font-lore text-sm text-[#D6C3A5]">
+              .epub veya .pdf dosyalarınız otomatik işlenip rafa yerleştirilir.
+            </p>
+          </div>
+        </div>
+      )}
+
       <input
         ref={fileInputRef}
         type="file"
@@ -581,7 +599,8 @@ export function LibraryView({
               {isImporting ? <Loader2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 animate-spin shrink-0" /> : <Plus className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />}
               <span>Büyülü Kitap Ekle</span>
               <Sparkles className="w-3.5 h-3.5 shrink-0" />
-              <span>(PDF)</span>
+              <span className="hidden sm:inline">(PDF / EPUB)</span>
+              <span className="sm:hidden">(PDF)</span>
             </button>
           </div>
         </div>
