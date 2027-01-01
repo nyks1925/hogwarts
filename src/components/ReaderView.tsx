@@ -1,5 +1,5 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import type {CSSProperties, FormEvent, MouseEvent, TouchEvent} from 'react';
+import type {CSSProperties, FormEvent, MouseEvent, PointerEvent as ReactPointerEvent, TouchEvent} from 'react';
 import {
   AlertCircle,
   ArrowLeft,
@@ -8,6 +8,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Highlighter,
   Loader2,
   Maximize2,
   Menu,
@@ -35,7 +36,11 @@ import {
 import {
   extractNormalizedRects,
   generateHighlightId,
+  getHighlightColorLabel,
+  getHighlightSwatch,
+  getStoredHighlightColor,
   HIGHLIGHT_COLORS,
+  saveStoredHighlightColor,
 } from '../lib/highlights';
 import {
   calculateProgressPercent,
@@ -58,6 +63,7 @@ import type {
   HighlightRect,
   ThemeMode,
 } from '../types';
+import {HighlighterPenBar} from './HighlighterPenBar';
 import {PdfContinuousView} from './PdfContinuousView';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
 import {ReaderLayoutControls} from './ReaderLayoutControls';
@@ -111,6 +117,7 @@ export function ReaderView({
 }: ReaderViewProps) {
   const viewportRef = useRef<HTMLDivElement>(null);
   const pageFrameRef = useRef<HTMLDivElement>(null);
+  const secondPageFrameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const secondCanvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
@@ -131,7 +138,7 @@ export function ReaderView({
   const [isLoadingDoc, setIsLoadingDoc] = useState(true);
   const [isRenderingPage, setIsRenderingPage] = useState(false);
   const [docError, setDocError] = useState<string | null>(null);
-  const [showChrome, setShowChrome] = useState(true);
+  const [showChrome, setShowChrome] = useState(showMarginOrnaments);
   const [zoom, setZoom] = useState(1);
   const [useThemeFilter, setUseThemeFilter] = useState(true);
   const [isAaOpen, setIsAaOpen] = useState(false);
@@ -176,11 +183,61 @@ export function ReaderView({
   // Highlights, Bookmarks & Drawer
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
   const [bookmarks, setBookmarks] = useState<BookBookmark[]>([]);
+  const [highlighterMode, setHighlighterMode] = useState(false);
+  const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>(
+    getStoredHighlightColor,
+  );
+  const [highlightToast, setHighlightToast] = useState<string | null>(null);
+  const [undoHighlightIds, setUndoHighlightIds] = useState<string[]>([]);
+  const [drawState, setDrawState] = useState<{
+    pageNumber: number;
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    pointerId: number;
+  } | null>(null);
+  const drawStateRef = useRef<{
+    pageNumber: number;
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    pointerId: number;
+  } | null>(null);
+  const highlightToastTimerRef = useRef<number | null>(null);
+  const highlighterModeRef = useRef(false);
+  const activeHighlightColorRef = useRef<HighlightColor>(activeHighlightColor);
   const [activeDrawer, setActiveDrawer] = useState<'highlights' | 'bookmarks' | null>(
     initialDrawerOpen ? 'highlights' : null,
   );
   const [palette, setPalette] = useState<PaletteState | null>(null);
   const [pulsedHighlightId, setPulsedHighlightId] = useState<string | null>(null);
+
+  useEffect(() => {
+    highlighterModeRef.current = highlighterMode;
+    if (!highlighterMode) {
+      drawStateRef.current = null;
+      setDrawState(null);
+    }
+  }, [highlighterMode]);
+
+  useEffect(() => {
+    activeHighlightColorRef.current = activeHighlightColor;
+    saveStoredHighlightColor(activeHighlightColor);
+  }, [activeHighlightColor]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
+    };
+  }, []);
+
+  const showHighlightToast = useCallback((color: HighlightColor) => {
+    setHighlightToast(`${getHighlightColorLabel(color)} ile çizildi`);
+    if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
+    highlightToastTimerRef.current = window.setTimeout(() => setHighlightToast(null), 1500);
+  }, []);
 
   // Note modal & dictionary
   const [noteModal, setNoteModal] = useState<{text: string; rects: HighlightRect[]} | null>(null);
@@ -219,6 +276,10 @@ export function ReaderView({
 
   const currentPageHighlights = useMemo(
     () => highlights.filter((h) => h.page === currentPage),
+    [highlights, currentPage],
+  );
+  const secondPageHighlights = useMemo(
+    () => highlights.filter((h) => h.page === currentPage + 1),
     [highlights, currentPage],
   );
 
@@ -344,11 +405,13 @@ export function ReaderView({
         const baseViewport = page.getViewport({scale: 1});
         const isDesktop = containerSize.width >= 640;
         const spreadActive = isDoubleColumnActive && currentPage < totalPages;
-        const totalAvailWidth = Math.max(200, containerSize.width - (isDesktop ? 56 : 16));
+        const horizPad = !showMarginOrnaments ? (isDesktop ? 20 : 6) : isDesktop ? 56 : 16;
+        const vertPad = !showMarginOrnaments ? (isDesktop ? 24 : 16) : isDesktop ? 168 : 156;
+        const totalAvailWidth = Math.max(200, containerSize.width - horizPad);
         const availWidth = spreadActive
           ? Math.max(180, Math.floor((totalAvailWidth - 20) / 2))
           : totalAvailWidth;
-        const availHeight = Math.max(240, containerSize.height - (isDesktop ? 168 : 156));
+        const availHeight = Math.max(240, containerSize.height - vertPad);
 
         const fitScale = Math.min(availWidth / baseViewport.width, availHeight / baseViewport.height);
         const displayScale = Math.max(0.25, fitScale * zoom);
@@ -444,7 +507,7 @@ export function ReaderView({
       secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
     };
-  }, [currentPage, zoom, isLoadingDoc, containerSize, isDoubleColumnActive, layoutSettings.flowMode, totalPages]);
+  }, [currentPage, zoom, isLoadingDoc, containerSize, isDoubleColumnActive, layoutSettings.flowMode, totalPages, showMarginOrnaments]);
 
   // Listen to native text selection changes
   useEffect(() => {
@@ -471,6 +534,11 @@ export function ReaderView({
       const normalizedRects = extractNormalizedRects(range, pageRect);
       if (normalizedRects.length === 0) return;
 
+      // Direct swipe overlay handles Fosforlu Kalem Modu cleanly without selection handles
+      if (highlighterModeRef.current) {
+        return;
+      }
+
       const pos = computePalettePosition(range.getBoundingClientRect());
       setPalette({
         mode: 'create',
@@ -483,13 +551,14 @@ export function ReaderView({
     };
 
     const handleSelectionChange = () => {
+      if (highlighterModeRef.current) return;
       if (selectionTimerRef.current) window.clearTimeout(selectionTimerRef.current);
       selectionTimerRef.current = window.setTimeout(inspectSelection, 140);
     };
 
     document.addEventListener('selectionchange', handleSelectionChange);
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
-  }, [computePalettePosition]);
+  }, [book.id, computePalettePosition, currentPage, showHighlightToast]);
 
   // Unified page turn controller
   const goToPage = useCallback(
@@ -554,6 +623,13 @@ export function ReaderView({
 
       if (isInput || activeDrawer || noteModal || dictionaryWord) return;
 
+      if (event.key === 'h' || event.key === 'H') {
+        event.preventDefault();
+        setHighlighterMode((v) => !v);
+        setPalette(null);
+        return;
+      }
+
       if (layoutSettings.flowMode === 'paginated' && (event.key === 'ArrowRight' || event.key === 'PageDown' || event.key === ' ')) {
         event.preventDefault();
         goNextPage();
@@ -587,9 +663,9 @@ export function ReaderView({
     palette,
   ]);
 
-  // Touch swipe navigation (> 50px horizontal swipe when not selecting text)
+  // Touch swipe navigation (> 50px horizontal swipe when not selecting text or highlighting)
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
-    if (zoom > 1.05 || event.touches.length !== 1) {
+    if (highlighterModeRef.current || zoom > 1.05 || event.touches.length !== 1) {
       touchStartRef.current = null;
       return;
     }
@@ -723,29 +799,286 @@ export function ReaderView({
           createdAt: Date.now(),
         };
         setHighlights((prev) => sortHighlights([...prev, hl]));
+        setUndoHighlightIds((prev) => [...prev, hl.id]);
+        setActiveHighlightColor(color);
         clearSelectionAndPalette();
         setNoteModal(null);
         setNoteInput('');
+        showHighlightToast(color);
         await saveHighlight(hl).catch(() => {});
       } else if (palette.mode === 'edit' && palette.highlightId) {
         const id = palette.highlightId;
         setHighlights((prev) => prev.map((h) => (h.id === id ? {...h, color} : h)));
+        setActiveHighlightColor(color);
         setPalette(null);
         await updateHighlightColor(id, color).catch(() => {});
       }
     },
-    [book.id, clearSelectionAndPalette, currentPage, palette],
+    [book.id, clearSelectionAndPalette, currentPage, palette, showHighlightToast],
   );
 
   const handleDeleteHighlight = useCallback(
     async (id: string) => {
       setHighlights((prev) => prev.filter((h) => h.id !== id));
+      setUndoHighlightIds((prev) => prev.filter((x) => x !== id));
       if (palette?.mode === 'edit' && palette.highlightId === id) {
         setPalette(null);
       }
       await deleteHighlight(id).catch(() => {});
     },
     [palette],
+  );
+
+  const handleUndoLastHighlight = useCallback(() => {
+    if (undoHighlightIds.length === 0) return;
+    const latestId = undoHighlightIds[undoHighlightIds.length - 1];
+    void handleDeleteHighlight(latestId);
+  }, [handleDeleteHighlight, undoHighlightIds]);
+
+  // Helper to resolve which page frame element belongs to a given pageNumber
+  const getPageFrameEl = useCallback(
+    (pageNumber: number) =>
+      pageNumber === currentPage + 1 ? secondPageFrameRef.current : pageFrameRef.current,
+    [currentPage],
+  );
+
+  // Direct swipe-to-highlight handlers (works effortlessly on text, scanned, and double-column PDFs)
+  const finishDraw = useCallback(
+    (clientX: number, clientY: number) => {
+      const active = drawStateRef.current;
+      if (!active) return;
+      drawStateRef.current = null;
+      setDrawState(null);
+
+      const pageEl = getPageFrameEl(active.pageNumber);
+      if (!pageEl) return;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
+      const dxPx = Math.abs(active.currX - active.startX) * pageRect.width;
+      const dyPx = Math.abs(active.currY - active.startY) * pageRect.height;
+
+      const targetHighlights =
+        active.pageNumber === currentPage + 1 ? secondPageHighlights : currentPageHighlights;
+
+      // Short tap: let user tap an existing highlight to recolor/delete it
+      if (dxPx < 10 && dyPx < 10) {
+        const hit = targetHighlights.find((hl) =>
+          hl.rects.some(
+            (r) =>
+              active.currX >= r.x - 0.008 &&
+              active.currX <= r.x + r.w + 0.008 &&
+              active.currY >= r.y - 0.008 &&
+              active.currY <= r.y + r.h + 0.008,
+          ),
+        );
+        if (hit) {
+          const anchorRect = new DOMRect(clientX - 2, clientY - 10, 4, 20);
+          const pos = computePalettePosition(anchorRect);
+          setPalette({
+            mode: 'edit',
+            x: pos.x,
+            y: pos.y,
+            placement: pos.placement,
+            highlightId: hit.id,
+            activeColor: hit.color,
+          });
+        } else if (palette) {
+          setPalette(null);
+        }
+        return;
+      }
+
+      const rawLeft = Math.min(active.startX, active.currX);
+      const rawRight = Math.max(active.startX, active.currX);
+      const rawTop = Math.min(active.startY, active.currY);
+      const rawBottom = Math.max(active.startY, active.currY);
+
+      const minStripH = 0.022;
+      const rawH = rawBottom - rawTop;
+      const top = rawH < minStripH ? Math.max(0, (rawTop + rawBottom) / 2 - minStripH / 2) : rawTop;
+      const height = rawH < minStripH ? minStripH : rawH;
+      const width = Math.max(0.02, rawRight - rawLeft);
+
+      const drawAbsLeft = pageRect.left + rawLeft * pageRect.width;
+      const drawAbsRight = pageRect.left + (rawLeft + width) * pageRect.width;
+      const drawAbsTop = pageRect.top + top * pageRect.height;
+      const drawAbsBottom = pageRect.top + (top + height) * pageRect.height;
+
+      // Try snapping to intersecting text-layer spans on the primary left page
+      let extractedText = '';
+      const snappedRects: HighlightRect[] = [];
+      const textLayerEl = active.pageNumber === currentPage ? textLayerRef.current : null;
+      if (textLayerEl) {
+        const spans = Array.from(textLayerEl.querySelectorAll('span'));
+        const matched: Array<{text: string; rect: DOMRect}> = [];
+        for (const span of spans) {
+          const txt = span.textContent?.trim();
+          if (!txt) continue;
+          const sr = span.getBoundingClientRect();
+          if (sr.width <= 0 || sr.height <= 0) continue;
+          const overlapX = Math.min(drawAbsRight, sr.right) - Math.max(drawAbsLeft, sr.left);
+          const overlapY = Math.min(drawAbsBottom, sr.bottom) - Math.max(drawAbsTop, sr.top);
+          if (overlapX > 2 && overlapY > Math.min(sr.height * 0.25, 4)) {
+            matched.push({text: txt, rect: sr});
+          }
+        }
+        if (matched.length > 0) {
+          extractedText = matched.map((m) => m.text).join(' ').replace(/\s+/g, ' ').trim();
+          const lines: Array<{top: number; bottom: number; left: number; right: number}> = [];
+          for (const {rect: sr} of matched) {
+            const clampedL = Math.max(drawAbsLeft, sr.left);
+            const clampedR = Math.min(drawAbsRight, sr.right);
+            if (clampedR <= clampedL) continue;
+            const midY = (sr.top + sr.bottom) / 2;
+            const line = lines.find((l) => midY >= l.top - 4 && midY <= l.bottom + 4);
+            if (line) {
+              line.top = Math.min(line.top, sr.top);
+              line.bottom = Math.max(line.bottom, sr.bottom);
+              line.left = Math.min(line.left, clampedL);
+              line.right = Math.max(line.right, clampedR);
+            } else {
+              lines.push({top: sr.top, bottom: sr.bottom, left: clampedL, right: clampedR});
+            }
+          }
+          for (const line of lines) {
+            snappedRects.push({
+              x: Math.max(0, (line.left - pageRect.left) / pageRect.width),
+              y: Math.max(0, (line.top - pageRect.top) / pageRect.height),
+              w: Math.max(0.01, (line.right - line.left) / pageRect.width),
+              h: Math.max(0.014, (line.bottom - line.top) / pageRect.height),
+            });
+          }
+        }
+      }
+
+      const finalRects: HighlightRect[] =
+        snappedRects.length > 0
+          ? snappedRects
+          : [{x: rawLeft, y: top, w: Math.min(1 - rawLeft, width), h: Math.min(1 - top, height)}];
+
+      const chosenColor = activeHighlightColorRef.current;
+      const hl: BookHighlight = {
+        id: generateHighlightId(),
+        bookId: book.id,
+        page: active.pageNumber,
+        text: extractedText || 'Çizili bölüm',
+        color: chosenColor,
+        rects: finalRects,
+        createdAt: Date.now(),
+      };
+      setHighlights((prev) => sortHighlights([...prev, hl]));
+      setUndoHighlightIds((prev) => [...prev, hl.id]);
+      setPalette(null);
+      showHighlightToast(chosenColor);
+      void saveHighlight(hl).catch(() => {});
+    },
+    [
+      book.id,
+      computePalettePosition,
+      currentPage,
+      currentPageHighlights,
+      getPageFrameEl,
+      palette,
+      secondPageHighlights,
+      showHighlightToast,
+    ],
+  );
+
+  // Global fallback listeners so drags outside page borders still finish cleanly
+  useEffect(() => {
+    if (!drawState) return;
+    const onWinMove = (e: PointerEvent) => {
+      const active = drawStateRef.current;
+      if (!active || active.pointerId !== e.pointerId) return;
+      const pageEl = getPageFrameEl(active.pageNumber);
+      if (!pageEl) return;
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const next = {...active, currX: nx, currY: ny};
+      drawStateRef.current = next;
+      setDrawState(next);
+    };
+    const onWinUp = (e: PointerEvent) => {
+      const active = drawStateRef.current;
+      if (!active || active.pointerId !== e.pointerId) return;
+      finishDraw(e.clientX, e.clientY);
+    };
+    window.addEventListener('pointermove', onWinMove, {passive: true});
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
+    return () => {
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
+    };
+  }, [drawState, finishDraw, getPageFrameEl]);
+
+  const startDrawOnPage = useCallback(
+    (pageNumber: number, e: ReactPointerEvent<HTMLDivElement>) => {
+      if (!highlighterModeRef.current) return;
+      if (e.button !== 0 && e.pointerType === 'mouse') return;
+      const pageEl = getPageFrameEl(pageNumber);
+      if (!pageEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {}
+      const next = {
+        pageNumber,
+        startX: nx,
+        startY: ny,
+        currX: nx,
+        currY: ny,
+        pointerId: e.pointerId,
+      };
+      drawStateRef.current = next;
+      setDrawState(next);
+    },
+    [getPageFrameEl],
+  );
+
+  const handleContinuousCreateHighlight = useCallback(
+    (pageNumber: number, text: string, rects: HighlightRect[], color: HighlightColor) => {
+      const hl: BookHighlight = {
+        id: generateHighlightId(),
+        bookId: book.id,
+        page: pageNumber,
+        text,
+        color,
+        rects,
+        createdAt: Date.now(),
+      };
+      setHighlights((prev) => sortHighlights([...prev, hl]));
+      setUndoHighlightIds((prev) => [...prev, hl.id]);
+      setPalette(null);
+      showHighlightToast(color);
+      void saveHighlight(hl).catch(() => {});
+    },
+    [book.id, showHighlightToast],
+  );
+
+  const handleContinuousTapHighlight = useCallback(
+    (hl: BookHighlight, clientX: number, clientY: number) => {
+      const anchorRect = new DOMRect(clientX - 2, clientY - 10, 4, 20);
+      const pos = computePalettePosition(anchorRect);
+      setPalette({
+        mode: 'edit',
+        x: pos.x,
+        y: pos.y,
+        placement: pos.placement,
+        highlightId: hl.id,
+        activeColor: hl.color,
+      });
+    },
+    [computePalettePosition],
   );
 
   const handleToggleBookmark = useCallback(async () => {
@@ -812,6 +1145,17 @@ export function ReaderView({
     }
   }, [isDarkTheme]);
 
+  const handleToggleFullScreenOrnaments = useCallback(() => {
+    const nextShow = !showMarginOrnaments;
+    onToggleMarginOrnaments();
+    if (!nextShow) {
+      setIsAaOpen(false);
+      setShowChrome(false);
+    } else {
+      setShowChrome(true);
+    }
+  }, [onToggleMarginOrnaments, showMarginOrnaments]);
+
   return (
     <div
       className="fixed inset-0 z-50 flex flex-col bg-[var(--pdf-backdrop)] text-[var(--text-primary)] overflow-hidden select-none"
@@ -863,6 +1207,33 @@ export function ReaderView({
               }`}
             >
               <Bookmark className="w-5 h-5 fill-current" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setHighlighterMode((v) => !v);
+                setPalette(null);
+              }}
+              aria-pressed={highlighterMode}
+              aria-label="Fosforlu Kalem Modu"
+              title={
+                highlighterMode
+                  ? 'Fosforlu Kalem Modunu Kapat'
+                  : 'Fosforlu Kalem (Seçilen metni tek hamlede çiz)'
+              }
+              className={`relative inline-flex items-center justify-center min-h-[34px] w-[34px] rounded-lg border transition-colors cursor-pointer ${
+                highlighterMode
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full absolute bottom-1 right-1 ring-1 ring-black/20"
+                style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
+              />
             </button>
 
             <button
@@ -957,11 +1328,26 @@ export function ReaderView({
             theme={theme}
             canApplyThemeFilter={canApplyThemeFilter}
             isDarkTheme={isDarkTheme}
+            fullScreen={!showMarginOrnaments}
+            highlights={highlights}
+            highlighterMode={highlighterMode}
+            activeHighlightColor={activeHighlightColor}
+            pulsedHighlightId={pulsedHighlightId}
+            onCreateHighlight={handleContinuousCreateHighlight}
+            onTapHighlight={handleContinuousTapHighlight}
             onActivePageChange={handleScrolledPageChange}
             onToggleChrome={() => setShowChrome((v) => !v)}
           />
         ) : (
-          <div className={`relative flex items-center justify-center ${zoom > 1.02 ? 'p-8 pt-20 pb-28' : 'w-full h-full'}`}>
+          <div
+            className={`relative flex items-center justify-center ${
+              zoom > 1.02
+                ? !showMarginOrnaments
+                  ? 'p-3 pt-4 pb-8'
+                  : 'p-8 pt-20 pb-28'
+                : 'w-full h-full'
+            }`}
+          >
             {isLoadingDoc && (
               <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 text-[var(--text-secondary)]">
                 <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
@@ -974,10 +1360,11 @@ export function ReaderView({
                 ref={pageFrameRef}
                 className={`relative rounded-[2px] bg-white transition-opacity duration-150 ${
                   isLoadingDoc ? 'opacity-0' : 'opacity-100'
-                }`}
+                } ${highlighterMode ? 'ring-2 ring-[var(--accent)]/45' : ''}`}
                 style={{
                   width: pageDim.width > 0 ? `${pageDim.width}px` : undefined,
                   height: pageDim.height > 0 ? `${pageDim.height}px` : undefined,
+                  isolation: 'isolate',
                   boxShadow: showRightSpreadPage
                     ? '0 14px 36px rgba(0,0,0,0.22), inset -12px 0 18px -12px rgba(0,0,0,0.28)'
                     : 'var(--page-shadow)',
@@ -1037,6 +1424,44 @@ export function ReaderView({
                 </div>
 
                 <div ref={textLayerRef} className="reader-text-layer textLayer" />
+
+                {/* Direct swipe-to-highlight overlay (active only in Fosforlu Kalem Modu) */}
+                {highlighterMode && (
+                  <div
+                    role="presentation"
+                    aria-label="Fosforlu kalem çizim alanı"
+                    onPointerDown={(e) => startDrawOnPage(currentPage, e)}
+                    onClick={(e) => e.stopPropagation()}
+                    className="absolute inset-0 z-10 touch-none cursor-crosshair"
+                    style={{backgroundColor: 'rgba(255, 255, 255, 0.002)'}}
+                  >
+                    {drawState && drawState.pageNumber === currentPage && (() => {
+                      const left = Math.min(drawState.startX, drawState.currX);
+                      const right = Math.max(drawState.startX, drawState.currX);
+                      const topRaw = Math.min(drawState.startY, drawState.currY);
+                      const bottomRaw = Math.max(drawState.startY, drawState.currY);
+                      const minH = 0.022;
+                      const hRaw = bottomRaw - topRaw;
+                      const top = hRaw < minH ? Math.max(0, (topRaw + bottomRaw) / 2 - minH / 2) : topRaw;
+                      const height = hRaw < minH ? minH : hRaw;
+                      return (
+                        <div
+                          aria-hidden="true"
+                          className="absolute pointer-events-none rounded-[3px]"
+                          style={{
+                            left: `${left * 100}%`,
+                            top: `${top * 100}%`,
+                            width: `${Math.max(0.015, right - left) * 100}%`,
+                            height: `${height * 100}%`,
+                            backgroundColor: getHighlightSwatch(activeHighlightColor),
+                            opacity: isDarkTheme && canApplyThemeFilter ? 0.5 : 0.45,
+                            mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+                          }}
+                        />
+                      );
+                    })()}
+                  </div>
+                )}
               </div>
 
               {/* Open-book spine crease divider & right facing page */}
@@ -1052,12 +1477,14 @@ export function ReaderView({
                     }}
                   />
                   <div
+                    ref={secondPageFrameRef}
                     className={`relative rounded-[2px] bg-white transition-opacity duration-150 ${
                       isLoadingDoc ? 'opacity-0' : 'opacity-100'
-                    }`}
+                    } ${highlighterMode ? 'ring-2 ring-[var(--accent)]/45' : ''}`}
                     style={{
                       width: secondPageDim.width > 0 ? `${secondPageDim.width}px` : undefined,
                       height: secondPageDim.height > 0 ? `${secondPageDim.height}px` : undefined,
+                      isolation: 'isolate',
                       boxShadow:
                         '0 14px 36px rgba(0,0,0,0.22), inset 12px 0 18px -12px rgba(0,0,0,0.28)',
                     }}
@@ -1078,10 +1505,75 @@ export function ReaderView({
                         aria-hidden="true"
                         className="absolute inset-0 pointer-events-none rounded-[2px]"
                         style={{
+                          zIndex: 1,
                           backgroundColor: 'rgba(217, 155, 102, 0.24)',
                           mixBlendMode: 'multiply',
                         }}
                       />
+                    )}
+                    <div
+                      aria-hidden="true"
+                      className="absolute inset-0 pointer-events-none rounded-[2px] overflow-hidden"
+                      style={{
+                        zIndex: 2,
+                        mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+                      }}
+                    >
+                      {secondPageHighlights.map((hl) => {
+                        const isActive = palette?.mode === 'edit' && palette.highlightId === hl.id;
+                        const isPulsed = pulsedHighlightId === hl.id;
+                        return hl.rects.map((rect, idx) => (
+                          <div
+                            key={`${hl.id}_${idx}`}
+                            data-color={hl.color}
+                            data-active={isActive ? 'true' : undefined}
+                            className={`pdf-highlight-rect ${isPulsed ? 'pdf-highlight-pulse' : ''}`}
+                            style={{
+                              left: `${rect.x * 100}%`,
+                              top: `${rect.y * 100}%`,
+                              width: `${rect.w * 100}%`,
+                              height: `${rect.h * 100}%`,
+                              pointerEvents: 'none',
+                            }}
+                          />
+                        ));
+                      })}
+                    </div>
+                    {highlighterMode && (
+                      <div
+                        role="presentation"
+                        aria-label="Sağ sayfa fosforlu kalem çizim alanı"
+                        onPointerDown={(e) => startDrawOnPage(currentPage + 1, e)}
+                        onClick={(e) => e.stopPropagation()}
+                        className="absolute inset-0 z-10 touch-none cursor-crosshair"
+                        style={{backgroundColor: 'rgba(255, 255, 255, 0.002)'}}
+                      >
+                        {drawState && drawState.pageNumber === currentPage + 1 && (() => {
+                          const left = Math.min(drawState.startX, drawState.currX);
+                          const right = Math.max(drawState.startX, drawState.currX);
+                          const topRaw = Math.min(drawState.startY, drawState.currY);
+                          const bottomRaw = Math.max(drawState.startY, drawState.currY);
+                          const minH = 0.022;
+                          const hRaw = bottomRaw - topRaw;
+                          const top = hRaw < minH ? Math.max(0, (topRaw + bottomRaw) / 2 - minH / 2) : topRaw;
+                          const height = hRaw < minH ? minH : hRaw;
+                          return (
+                            <div
+                              aria-hidden="true"
+                              className="absolute pointer-events-none rounded-[3px]"
+                              style={{
+                                left: `${left * 100}%`,
+                                top: `${top * 100}%`,
+                                width: `${Math.max(0.015, right - left) * 100}%`,
+                                height: `${height * 100}%`,
+                                backgroundColor: getHighlightSwatch(activeHighlightColor),
+                                opacity: isDarkTheme && canApplyThemeFilter ? 0.5 : 0.45,
+                                mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+                              }}
+                            />
+                          );
+                        })()}
+                      </div>
                     )}
                   </div>
                 </>
@@ -1106,6 +1598,15 @@ export function ReaderView({
             {pageFlash === 'prev' ? <ChevronLeft className="w-6 h-6" /> : <ChevronRight className="w-6 h-6" />}
           </div>
         )}
+        {/* Minimal iPad-style page indicator while reading full-screen with chrome hidden */}
+        {!docError && !isLoadingDoc && !showMarginOrnaments && !showChrome && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 text-[11px] font-medium tabular-nums text-[var(--text-muted)]/70"
+          >
+            {showRightSpreadPage ? `${displayedPage}–${displayedPage + 1}` : displayedPage} / {totalPages}
+          </div>
+        )}
       </div>
 
       {/* Low-opacity parchment ink ornaments in left/right margins (hidden in double-column mode) */}
@@ -1125,6 +1626,20 @@ export function ReaderView({
           onYPercentChange={(pct) => updateLayoutSettings({rulerYPercent: pct})}
           lineHeightPx={Math.round(26 * Math.min(1.5, zoom))}
           theme={theme}
+        />
+      )}
+
+      {/* Floating Highlighter Pen Quick Bar */}
+      {!docError && !isLoadingDoc && (
+        <HighlighterPenBar
+          active={highlighterMode}
+          activeColor={activeHighlightColor}
+          onSelectColor={setActiveHighlightColor}
+          onUndo={handleUndoLastHighlight}
+          canUndo={undoHighlightIds.length > 0}
+          onClose={() => setHighlighterMode(false)}
+          lastSavedLabel={highlightToast}
+          hintText="Satırın üzerinden sürükleyerek çizin"
         />
       )}
 
@@ -1263,11 +1778,15 @@ export function ReaderView({
 
             <button
               type="button"
-              onClick={onToggleMarginOrnaments}
-              aria-pressed={showMarginOrnaments}
+              onClick={handleToggleFullScreenOrnaments}
+              aria-pressed={!showMarginOrnaments}
               className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer"
             >
-              <span>Kenar Süslerini Göster/Gizle</span>
+              <span>
+                {showMarginOrnaments
+                  ? 'Kenar Süslerini Gizle (Tam Ekran)'
+                  : 'Kenar Süslerini Göster'}
+              </span>
               {showMarginOrnaments ? (
                 <Eye className="w-4 h-4 text-[var(--accent)] shrink-0" />
               ) : (
@@ -1278,71 +1797,91 @@ export function ReaderView({
         </div>
       )}
 
-      {/* Floating Selection Palette */}
+      {/* Floating Selection Palette (8 colors + Note + Dictionary) */}
       {palette && (
         <div
           ref={paletteRef}
           role="toolbar"
           onClick={(e) => e.stopPropagation()}
-          className="fixed z-[60] flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl"
+          className="fixed z-[60] max-w-[calc(100vw-1rem)] flex flex-col gap-2 px-3 py-2.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl"
           style={{
-            left: `${palette.x}px`,
+            left: `${Math.max(150, Math.min(viewportWidth - 150, palette.x))}px`,
             top: `${palette.y}px`,
             transform: palette.placement === 'above' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
           }}
         >
-          {HIGHLIGHT_COLORS.map((c) => {
-            const isActive = palette.mode === 'edit' && palette.activeColor === c.id;
-            return (
+          <div className="flex items-center gap-1.5 flex-wrap justify-center">
+            {HIGHLIGHT_COLORS.map((c) => {
+              const isActive =
+                palette.mode === 'edit'
+                  ? palette.activeColor === c.id
+                  : activeHighlightColor === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => void handleSelectHighlightColor(c.id)}
+                  className={`w-8 h-8 rounded-full transition-transform hover:scale-110 cursor-pointer shadow-sm ${
+                    isActive ? 'ring-2 ring-offset-2 ring-[var(--accent)] ring-offset-[var(--bg-elevated)]' : ''
+                  }`}
+                  style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
+                  title={`${c.label} ile çiz`}
+                  aria-label={`${c.label} ile çiz`}
+                />
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-center gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
+            {palette.mode === 'create' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setNoteModal({text: palette.text || '', rects: palette.rects || []})}
+                  className="px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
+                >
+                  Not Ekle
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleLookupDictionary()}
+                  className="px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
+                >
+                  Sözlük
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHighlighterMode(true);
+                    setPalette(null);
+                  }}
+                  title="Fosforlu Kalem Modunu Aç"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
+                >
+                  <Highlighter className="w-3.5 h-3.5" />
+                  <span>Kalem</span>
+                </button>
+              </>
+            ) : (
               <button
-                key={c.id}
                 type="button"
-                onClick={() => void handleSelectHighlightColor(c.id)}
-                className={`w-8 h-8 rounded-full transition-transform hover:scale-110 cursor-pointer shadow-sm ${
-                  isActive ? 'ring-2 ring-offset-2 ring-[var(--accent)] ring-offset-[var(--bg-elevated)]' : ''
-                }`}
-                style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
-                title={`${c.label} ile çiz`}
-              />
-            );
-          })}
-          <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5" />
-          {palette.mode === 'create' ? (
-            <>
-              <button
-                type="button"
-                onClick={() => setNoteModal({text: palette.text || '', rects: palette.rects || []})}
-                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
+                onClick={() => {
+                  if (palette.highlightId) void handleDeleteHighlight(palette.highlightId);
+                }}
+                className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
               >
-                Not Ekle
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Sil</span>
               </button>
-              <button
-                type="button"
-                onClick={() => void handleLookupDictionary()}
-                className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
-              >
-                Sözlük
-              </button>
-            </>
-          ) : (
+            )}
             <button
               type="button"
-              onClick={() => {
-                if (palette.highlightId) void handleDeleteHighlight(palette.highlightId);
-              }}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
+              onClick={clearSelectionAndPalette}
+              aria-label="Kapat"
+              className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
             >
-              <Trash2 className="w-3.5 h-3.5" />
-              <span>Sil</span>
+              <X className="w-4 h-4" />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={clearSelectionAndPalette}
-            className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          </div>
         </div>
       )}
 
@@ -1389,7 +1928,7 @@ export function ReaderView({
                     text: noteModal.text,
                     rects: noteModal.rects,
                   });
-                  void handleSelectHighlightColor('yellow', noteInput.trim() || undefined);
+                  void handleSelectHighlightColor(activeHighlightColor, noteInput.trim() || undefined);
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
               >

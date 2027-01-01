@@ -446,19 +446,31 @@ input[type="range"].reader-scrubber::-moz-range-thumb {
 /* Highlighter color tokens per theme */
 :root,
 [data-theme="cream"],
+[data-theme="sepia"],
+[data-theme="lowcontrast"],
 [data-theme="day"] {
   --hl-yellow: rgba(253, 224, 71, 0.56);
   --hl-green: rgba(134, 239, 172, 0.52);
   --hl-pink: rgba(249, 168, 212, 0.52);
+  --hl-blue: rgba(147, 197, 253, 0.5);
+  --hl-purple: rgba(216, 180, 254, 0.5);
+  --hl-orange: rgba(253, 186, 116, 0.52);
+  --hl-teal: rgba(94, 234, 212, 0.48);
+  --hl-coral: rgba(252, 165, 165, 0.5);
   --hl-blend: multiply;
 }
 
 [data-theme="night"],
 [data-theme="amoled"],
 [data-theme="rednight"] {
-  --hl-yellow: rgba(250, 204, 21, 0.32);
-  --hl-green: rgba(74, 222, 128, 0.28);
-  --hl-pink: rgba(244, 114, 182, 0.3);
+  --hl-yellow: rgba(250, 204, 21, 0.34);
+  --hl-green: rgba(74, 222, 128, 0.3);
+  --hl-pink: rgba(244, 114, 182, 0.32);
+  --hl-blue: rgba(96, 165, 250, 0.32);
+  --hl-purple: rgba(192, 132, 252, 0.32);
+  --hl-orange: rgba(251, 146, 60, 0.32);
+  --hl-teal: rgba(45, 212, 191, 0.3);
+  --hl-coral: rgba(248, 113, 113, 0.32);
   --hl-blend: screen;
 }
 
@@ -484,6 +496,26 @@ input[type="range"].reader-scrubber::-moz-range-thumb {
   background-color: var(--hl-pink);
 }
 
+.pdf-highlight-rect[data-color="blue"] {
+  background-color: var(--hl-blue);
+}
+
+.pdf-highlight-rect[data-color="purple"] {
+  background-color: var(--hl-purple);
+}
+
+.pdf-highlight-rect[data-color="orange"] {
+  background-color: var(--hl-orange);
+}
+
+.pdf-highlight-rect[data-color="teal"] {
+  background-color: var(--hl-teal);
+}
+
+.pdf-highlight-rect[data-color="coral"] {
+  background-color: var(--hl-coral);
+}
+
 .pdf-highlight-rect:hover,
 .pdf-highlight-rect[data-active="true"] {
   box-shadow: 0 0 0 1.5px var(--accent);
@@ -500,6 +532,32 @@ input[type="range"].reader-scrubber::-moz-range-thumb {
 
 .pdf-highlight-pulse {
   animation: highlightPulse 900ms cubic-bezier(0.16, 1, 0.3, 1) 2;
+}
+
+/* EPUB.js marks-pane SVG highlight layer: force z-index, fill and CSS mix-blend-mode */
+.epub-view svg {
+  z-index: 6 !important;
+  pointer-events: none !important;
+}
+
+.epub-view svg g[class^="hl-"] {
+  mix-blend-mode: var(--hl-blend) !important;
+  pointer-events: none !important;
+}
+
+.epub-view svg g.hl-yellow rect { fill: #FDE047 !important; fill-opacity: 0.44 !important; }
+.epub-view svg g.hl-green rect { fill: #86EFAC !important; fill-opacity: 0.42 !important; }
+.epub-view svg g.hl-pink rect { fill: #F9A8D4 !important; fill-opacity: 0.42 !important; }
+.epub-view svg g.hl-blue rect { fill: #93C5FD !important; fill-opacity: 0.42 !important; }
+.epub-view svg g.hl-purple rect { fill: #D8B4FE !important; fill-opacity: 0.42 !important; }
+.epub-view svg g.hl-orange rect { fill: #FDBA74 !important; fill-opacity: 0.42 !important; }
+.epub-view svg g.hl-teal rect { fill: #5EEAD4 !important; fill-opacity: 0.4 !important; }
+.epub-view svg g.hl-coral rect { fill: #FCA5A5 !important; fill-opacity: 0.42 !important; }
+
+[data-theme="night"] .epub-view svg g[class^="hl-"] rect,
+[data-theme="amoled"] .epub-view svg g[class^="hl-"] rect,
+[data-theme="rednight"] .epub-view svg g[class^="hl-"] rect {
+  fill-opacity: 0.36 !important;
 }
 
 .no-scrollbar {

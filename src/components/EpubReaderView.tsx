@@ -10,6 +10,7 @@ import {
   ChevronRight,
   Eye,
   EyeOff,
+  Highlighter,
   Loader2,
   Menu,
   Moon,
@@ -46,7 +47,14 @@ import {
   type EpubMarginId,
   type EpubSettings,
 } from '../lib/epubSettings';
-import {generateHighlightId, getHighlightSwatch, HIGHLIGHT_COLORS} from '../lib/highlights';
+import {
+  generateHighlightId,
+  getHighlightColorLabel,
+  getHighlightSwatch,
+  getStoredHighlightColor,
+  HIGHLIGHT_COLORS,
+  saveStoredHighlightColor,
+} from '../lib/highlights';
 import {
   getStoredReaderLayout,
   resolveEffectiveColumnMode,
@@ -54,6 +62,7 @@ import {
   type ReaderLayoutSettings,
 } from '../lib/readerLayoutSettings';
 import type {BookBookmark, BookHighlight, BookMeta, HighlightColor, ThemeMode} from '../types';
+import {HighlighterPenBar} from './HighlighterPenBar';
 import {emitLumosSpark} from './LumosTouchSpark';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
 import {ReaderLayoutControls} from './ReaderLayoutControls';
@@ -107,7 +116,7 @@ export function EpubReaderView({
 
   const [isLoading, setIsLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [showChrome, setShowChrome] = useState(true);
+  const [showChrome, setShowChrome] = useState(showMarginOrnaments);
   const [progressPercent, setProgressPercent] = useState(() =>
     book.totalPages > 1 ? Math.min(100, Math.round(((book.currentPage || 1) / book.totalPages) * 100)) : 0,
   );
@@ -189,6 +198,42 @@ export function EpubReaderView({
   const [bookmarks, setBookmarks] = useState<BookBookmark[]>([]);
   const [toc, setToc] = useState<Array<{label: string; href: string}>>([]);
   const [selectionPopup, setSelectionPopup] = useState<SelectionPopupState | null>(null);
+  const [highlighterMode, setHighlighterMode] = useState(false);
+  const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>(
+    getStoredHighlightColor,
+  );
+  const [highlightToast, setHighlightToast] = useState<string | null>(null);
+  const [undoHighlights, setUndoHighlights] = useState<BookHighlight[]>([]);
+  const highlightToastTimerRef = useRef<number | null>(null);
+  const highlighterModeRef = useRef(false);
+  const activeHighlightColorRef = useRef<HighlightColor>(activeHighlightColor);
+  const lastSelectedAtRef = useRef(0);
+
+  useEffect(() => {
+    highlighterModeRef.current = highlighterMode;
+    activeContentsRef.current.forEach((contents) => {
+      const doc = contents?.document as Document | undefined;
+      if (!doc?.body) return;
+      doc.body.dataset.highlighterMode = highlighterMode ? 'on' : 'off';
+    });
+  }, [highlighterMode]);
+
+  useEffect(() => {
+    activeHighlightColorRef.current = activeHighlightColor;
+    saveStoredHighlightColor(activeHighlightColor);
+  }, [activeHighlightColor]);
+
+  useEffect(() => {
+    return () => {
+      if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
+    };
+  }, []);
+
+  const showHighlightToast = useCallback((color: HighlightColor) => {
+    setHighlightToast(`${getHighlightColorLabel(color)} ile çizildi`);
+    if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
+    highlightToastTimerRef.current = window.setTimeout(() => setHighlightToast(null), 1500);
+  }, []);
 
   // Note Modal & Dictionary Popup
   const [noteModal, setNoteModal] = useState<{text: string; cfiRange: string} | null>(null);
@@ -245,6 +290,13 @@ export function EpubReaderView({
   const goPrevRef = useRef(goPrevPage);
   const goNextRef = useRef(goNextPage);
   const toggleChromeRef = useRef(() => setShowChrome((v) => !v));
+  const toggleHighlighterRef = useRef(() => {
+    setHighlighterMode((v) => !v);
+    clearIframeSelection();
+  });
+  const createQuickHighlightRef = useRef<
+    ((color: HighlightColor, text: string, cfiRange: string) => Promise<void>) | null
+  >(null);
   const isBlockedRef = useRef(false);
   const onProgressRef = useRef(onProgressChange);
   const onCloseRef = useRef(onClose);
@@ -480,8 +532,15 @@ export function EpubReaderView({
               cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='32' height='32' viewBox='0 0 32 32'%3E%3Ccircle cx='9' cy='9' r='7.5' fill='%23F6D365' fill-opacity='0.45'/%3E%3Cpath d='M9 1L11.2 6.8L17 9L11.2 11.2L9 17L6.8 11.2L1 9L6.8 6.8Z' fill='%23FFF9DC' stroke='%23B8860B' stroke-width='0.9'/%3E%3Cpath d='M22 14L23.1 16.9L26 18L23.1 19.1L22 22L20.9 19.1L18 18L20.9 16.9Z' fill='%23F5D76E' stroke='%239A7214' stroke-width='0.5'/%3E%3Ccircle cx='15' cy='24' r='1.6' fill='%23FFF3C4'/%3E%3Ccircle cx='24' cy='7' r='1.2' fill='%23F3D37A'/%3E%3C/svg%3E") 9 9, pointer;
             }
           }
+          body[data-highlighter-mode="on"],
+          body[data-highlighter-mode="on"] * {
+            cursor: text !important;
+          }
         `;
         doc.head?.appendChild(styleEl);
+      }
+      if (doc.body) {
+        doc.body.dataset.highlighterMode = highlighterModeRef.current ? 'on' : 'off';
       }
 
       let iframeTouchStart: {x: number; y: number; time: number} | null = null;
@@ -496,6 +555,11 @@ export function EpubReaderView({
           return;
         }
         if (isBlockedRef.current) return;
+        if (e.key === 'h' || e.key === 'H') {
+          e.preventDefault();
+          toggleHighlighterRef.current();
+          return;
+        }
         if (layoutSettingsRef.current.flowMode === 'scrolled') return;
 
         if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
@@ -569,7 +633,7 @@ export function EpubReaderView({
           lastTouchMoved = true;
         }
 
-        if (layoutSettingsRef.current.flowMode === 'scrolled') return;
+        if (highlighterModeRef.current || layoutSettingsRef.current.flowMode === 'scrolled') return;
 
         if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.4 && dt < 500) {
           if (dx < 0) {
@@ -592,6 +656,113 @@ export function EpubReaderView({
 
         const sel = win.getSelection();
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
+
+        // 1-tap sentence highlight when Fosforlu Kalem Modu is active
+        if (highlighterModeRef.current) {
+          // Skip click that fires right after a drag-to-select highlight
+          if (Date.now() - lastSelectedAtRef.current < 450) return;
+
+          try {
+            const anyDoc = doc as Document & {
+              caretRangeFromPoint?: (x: number, y: number) => Range | null;
+              caretPositionFromPoint?: (x: number, y: number) => {offsetNode: Node; offset: number} | null;
+            };
+            let node: Node | null = null;
+            let offset = 0;
+
+            if (typeof anyDoc.caretRangeFromPoint === 'function') {
+              const r = anyDoc.caretRangeFromPoint(e.clientX, e.clientY);
+              if (r) {
+                node = r.startContainer;
+                offset = r.startOffset;
+              }
+            } else if (typeof anyDoc.caretPositionFromPoint === 'function') {
+              const pos = anyDoc.caretPositionFromPoint(e.clientX, e.clientY);
+              if (pos) {
+                node = pos.offsetNode;
+                offset = pos.offset;
+              }
+            }
+
+            // Fallback: find the nearest non-empty text node inside the clicked element
+            if (!node || (node.nodeType === 3 && !(node.textContent || '').trim()) || node.nodeType === 1) {
+              const container =
+                (node && node.nodeType === 1 ? node : el?.closest('p, div, li, blockquote, h1, h2, h3, h4, h5, h6')) ??
+                el ??
+                doc.body;
+              if (container) {
+                const walker = doc.createTreeWalker(container, 4 /* NodeFilter.SHOW_TEXT */);
+                let bestNode: Node | null = null;
+                let bestDist = Infinity;
+                let curr = walker.nextNode();
+                while (curr) {
+                  if ((curr.textContent || '').trim().length > 0) {
+                    const testRange = doc.createRange();
+                    testRange.selectNodeContents(curr);
+                    const rects = Array.from(testRange.getClientRects());
+                    for (const rr of rects) {
+                      const dy =
+                        e.clientY < rr.top ? rr.top - e.clientY : e.clientY > rr.bottom ? e.clientY - rr.bottom : 0;
+                      const dx =
+                        e.clientX < rr.left ? rr.left - e.clientX : e.clientX > rr.right ? e.clientX - rr.right : 0;
+                      const dist = dy * 2 + dx;
+                      if (dist < bestDist) {
+                        bestDist = dist;
+                        bestNode = curr;
+                      }
+                    }
+                  }
+                  curr = walker.nextNode();
+                }
+                if (bestNode) {
+                  node = bestNode;
+                  offset = 0;
+                }
+              }
+            }
+
+            if (node && node.nodeType === 3) {
+              const raw = node.textContent || '';
+              if (raw.trim().length > 0) {
+                const safeOffset = Math.max(0, Math.min(raw.length - 1, offset));
+                let start = safeOffset;
+                while (start > 0 && !/[.!?\n]/.test(raw[start - 1])) {
+                  start -= 1;
+                }
+                while (start < raw.length && /\s/.test(raw[start])) {
+                  start += 1;
+                }
+                let end = safeOffset;
+                while (end < raw.length && !/[.!?\n]/.test(raw[end])) {
+                  end += 1;
+                }
+                if (end < raw.length && /[.!?]/.test(raw[end])) {
+                  end += 1;
+                }
+                while (end > start && /\s/.test(raw[end - 1])) {
+                  end -= 1;
+                }
+
+                if (end > start) {
+                  const sentenceRange = doc.createRange();
+                  sentenceRange.setStart(node, start);
+                  sentenceRange.setEnd(node, end);
+                  const sentenceText = sentenceRange.toString().replace(/\s+/g, ' ').trim();
+                  const cfiRange = contents?.cfiFromRange?.(sentenceRange);
+                  if (sentenceText && cfiRange && createQuickHighlightRef.current) {
+                    void createQuickHighlightRef.current(
+                      activeHighlightColorRef.current,
+                      sentenceText,
+                      cfiRange,
+                    );
+                    return;
+                  }
+                }
+              }
+            }
+          } catch {}
+          return;
+        }
 
         if (layoutSettingsRef.current.flowMode === 'scrolled') {
           toggleChromeRef.current();
@@ -667,6 +838,53 @@ export function EpubReaderView({
         const selectedText = range?.toString().replace(/\s+/g, ' ').trim();
         if (!selectedText) return;
 
+        lastSelectedAtRef.current = Date.now();
+
+        // Instant 1-gesture highlight when Fosforlu Kalem Modu is ON
+        if (highlighterModeRef.current) {
+          const chosenColor = activeHighlightColorRef.current;
+          const isDarkNow =
+            themeRef.current === 'night' ||
+            themeRef.current === 'amoled' ||
+            themeRef.current === 'rednight';
+          try {
+            const mark = rendition.annotations.add(
+              'highlight',
+              cfiRange,
+              {},
+              undefined,
+              `hl-${chosenColor}`,
+              {
+                fill: getHighlightSwatch(chosenColor),
+                'fill-opacity': isDarkNow ? '0.36' : '0.44',
+                'mix-blend-mode': isDarkNow ? 'screen' : 'multiply',
+              },
+            );
+            const gEl = mark?.mark?.element as SVGElement | undefined;
+            if (gEl) {
+              gEl.style.mixBlendMode = isDarkNow ? 'screen' : 'multiply';
+              if (gEl.parentElement) {
+                (gEl.parentElement as HTMLElement).style.zIndex = '6';
+              }
+            }
+          } catch {}
+          const hl: BookHighlight = {
+            id: generateHighlightId(),
+            bookId: book.id,
+            cfi: cfiRange,
+            text: selectedText,
+            color: chosenColor,
+            rects: [],
+            createdAt: Date.now(),
+          };
+          setHighlights((prev) => [...prev, hl]);
+          setUndoHighlights((prev) => [...prev, hl]);
+          clearIframeSelection();
+          showHighlightToast(chosenColor);
+          void saveHighlight(hl).catch(() => {});
+          return;
+        }
+
         const winSel = contents?.window?.getSelection?.() ?? window.getSelection();
         const selRange = winSel && winSel.rangeCount > 0 ? winSel.getRangeAt(0) : range;
         const rect = selRange?.getBoundingClientRect?.();
@@ -678,17 +896,17 @@ export function EpubReaderView({
         const absTop = (frameRect?.top ?? 0) + rect.top;
         const absBottom = (frameRect?.top ?? 0) + rect.bottom;
 
-        const halfWidth = 140;
+        const halfWidth = 152;
         const margin = 12;
         const x = Math.max(
           halfWidth + margin,
           Math.min(window.innerWidth - halfWidth - margin, absLeft + rect.width / 2),
         );
-        const placement: 'above' | 'below' = absTop > 120 ? 'above' : 'below';
+        const placement: 'above' | 'below' = absTop > 136 ? 'above' : 'below';
         const y =
           placement === 'above'
             ? Math.max(66, absTop - 10)
-            : Math.min(window.innerHeight - 76, absBottom + 10);
+            : Math.min(window.innerHeight - 96, absBottom + 10);
 
         setSelectionPopup({
           x,
@@ -705,6 +923,10 @@ export function EpubReaderView({
         await rendition.display(currentCfiRef.current || targetCfi || undefined);
         if (!active) return;
 
+        const isDarkInitial =
+          themeRef.current === 'night' ||
+          themeRef.current === 'amoled' ||
+          themeRef.current === 'rednight';
         for (const hl of highlightsRef.current) {
           if (hl.cfi) {
             try {
@@ -716,8 +938,8 @@ export function EpubReaderView({
                 `hl-${hl.color}`,
                 {
                   fill: getHighlightSwatch(hl.color),
-                  'fill-opacity': '0.38',
-                  'mix-blend-mode': 'multiply',
+                  'fill-opacity': isDarkInitial ? '0.42' : '0.4',
+                  'mix-blend-mode': isDarkInitial ? 'screen' : 'multiply',
                 },
               );
             } catch {}
@@ -741,9 +963,31 @@ export function EpubReaderView({
     }
   }, [applyRenditionStyles, epubSettings, theme]);
 
+  // Reflow EPUB smoothly whenever full-screen ornament mode or column layout toggles
+  useEffect(() => {
+    if (!renditionRef.current || isLoading) return;
+    const timer = window.setTimeout(() => {
+      try {
+        renditionRef.current?.resize?.();
+      } catch {}
+    }, 240);
+    return () => window.clearTimeout(timer);
+  }, [isDoubleColumnActive, isLoading, showMarginOrnaments]);
+
+  const handleToggleFullScreenOrnaments = useCallback(() => {
+    const nextShow = !showMarginOrnaments;
+    onToggleMarginOrnaments();
+    if (!nextShow) {
+      setIsAaOpen(false);
+      setShowChrome(false);
+    } else {
+      setShowChrome(true);
+    }
+  }, [onToggleMarginOrnaments, showMarginOrnaments]);
+
   // Outer Touch Swipe Handlers (e.g. padding margins around iframe)
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
-    if (event.touches.length !== 1 || isBlockedRef.current) return;
+    if (highlighterModeRef.current || event.touches.length !== 1 || isBlockedRef.current) return;
     const sel = window.getSelection();
     if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
     touchStartRef.current = {
@@ -791,6 +1035,12 @@ export function EpubReaderView({
       }
 
       if (isAaOpen || activeDrawer || noteModal || dictionaryWord) return;
+      if (e.key === 'h' || e.key === 'H') {
+        e.preventDefault();
+        setHighlighterMode((v) => !v);
+        clearIframeSelection();
+        return;
+      }
       if (layoutSettings.flowMode === 'scrolled') return;
 
       if (e.key === 'ArrowRight' || e.key === 'PageDown' || e.key === ' ') {
@@ -852,8 +1102,12 @@ export function EpubReaderView({
       };
 
       if (renditionRef.current && payload.cfiRange) {
+        const isDarkNow =
+          themeRef.current === 'night' ||
+          themeRef.current === 'amoled' ||
+          themeRef.current === 'rednight';
         try {
-          renditionRef.current.annotations.add(
+          const mark = renditionRef.current.annotations.add(
             'highlight',
             payload.cfiRange,
             {},
@@ -861,21 +1115,41 @@ export function EpubReaderView({
             `hl-${color}`,
             {
               fill: getHighlightSwatch(color),
-              'fill-opacity': '0.38',
-              'mix-blend-mode': 'multiply',
+              'fill-opacity': isDarkNow ? '0.36' : '0.44',
+              'mix-blend-mode': isDarkNow ? 'screen' : 'multiply',
             },
           );
+          const gEl = mark?.mark?.element as SVGElement | undefined;
+          if (gEl) {
+            gEl.style.mixBlendMode = isDarkNow ? 'screen' : 'multiply';
+            if (gEl.parentElement) {
+              (gEl.parentElement as HTMLElement).style.zIndex = '6';
+            }
+          }
         } catch {}
       }
 
+      setActiveHighlightColor(color);
       setHighlights((prev) => [...prev, hl]);
+      setUndoHighlights((prev) => [...prev, hl]);
       clearIframeSelection();
       setNoteModal(null);
       setNoteInput('');
+      showHighlightToast(color);
       await saveHighlight(hl).catch(() => {});
     },
-    [book.id, clearIframeSelection, selectionPopup],
+    [book.id, clearIframeSelection, selectionPopup, showHighlightToast],
   );
+
+  useEffect(() => {
+    createQuickHighlightRef.current = async (
+      color: HighlightColor,
+      text: string,
+      cfiRange: string,
+    ) => {
+      await handleCreateHighlight(color, undefined, {text, cfiRange});
+    };
+  }, [handleCreateHighlight]);
 
   const handleRemoveHighlight = useCallback(async (hl: BookHighlight) => {
     if (hl.cfi && renditionRef.current) {
@@ -885,7 +1159,14 @@ export function EpubReaderView({
     }
     await deleteHighlight(hl.id).catch(() => {});
     setHighlights((prev) => prev.filter((x) => x.id !== hl.id));
+    setUndoHighlights((prev) => prev.filter((x) => x.id !== hl.id));
   }, []);
+
+  const handleUndoLastHighlight = useCallback(() => {
+    if (undoHighlights.length === 0) return;
+    const latest = undoHighlights[undoHighlights.length - 1];
+    void handleRemoveHighlight(latest);
+  }, [handleRemoveHighlight, undoHighlights]);
 
   const handleLookupDictionary = useCallback(async () => {
     if (!selectionPopup) return;
@@ -973,6 +1254,33 @@ export function EpubReaderView({
 
             <button
               type="button"
+              onClick={() => {
+                setHighlighterMode((v) => !v);
+                clearIframeSelection();
+              }}
+              aria-pressed={highlighterMode}
+              aria-label="Fosforlu Kalem Modu"
+              title={
+                highlighterMode
+                  ? 'Fosforlu Kalem Modunu Kapat'
+                  : 'Fosforlu Kalem (Seçilen metni tek hamlede çiz)'
+              }
+              className={`relative inline-flex items-center justify-center min-h-[34px] w-[34px] rounded-lg border transition-colors cursor-pointer ${
+                highlighterMode
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span
+                aria-hidden="true"
+                className="w-2 h-2 rounded-full absolute bottom-1 right-1 ring-1 ring-black/20"
+                style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
+              />
+            </button>
+
+            <button
+              type="button"
               onClick={() => updateLayoutSettings({rulerEnabled: !layoutSettings.rulerEnabled})}
               aria-pressed={layoutSettings.rulerEnabled}
               aria-label="Okuma Cetveli"
@@ -1048,8 +1356,12 @@ export function EpubReaderView({
         </div>
       </header>
 
-      {/* Main EPUB Viewer Container (center stays completely free for native text selection) */}
-      <div className="relative flex-1 w-full h-full flex items-center justify-center overflow-hidden pt-14 pb-16">
+      {/* Main EPUB Viewer Container (expands edge-to-edge in iPad full-screen mode when ornaments are hidden) */}
+      <div
+        className={`relative flex-1 w-full h-full flex items-center justify-center overflow-hidden transition-[padding] duration-200 ${
+          showMarginOrnaments ? 'pt-14 pb-16' : 'py-2 sm:py-3'
+        }`}
+      >
         {isLoading && (
           <div className="absolute inset-0 flex flex-col items-center justify-center gap-3 bg-[var(--bg-canvas)] z-20">
             <Loader2 className="w-6 h-6 animate-spin text-[var(--accent)]" />
@@ -1072,12 +1384,26 @@ export function EpubReaderView({
 
         <div
           ref={viewerRef}
-          className={`relative z-20 w-full h-full ${
-            isDoubleColumnActive
-              ? 'md:px-10 lg:px-16 max-w-[1440px] mx-auto'
-              : 'md:px-32 lg:px-48'
+          className={`relative z-20 w-full h-full transition-[padding,max-width] duration-200 ${
+            !showMarginOrnaments
+              ? isDoubleColumnActive
+                ? 'px-2 sm:px-6 md:px-8 max-w-[1600px] mx-auto'
+                : 'px-2 sm:px-6 md:px-10 lg:px-14 max-w-5xl mx-auto'
+              : isDoubleColumnActive
+                ? 'md:px-10 lg:px-16 max-w-[1440px] mx-auto'
+                : 'md:px-32 lg:px-48'
           }`}
         />
+
+        {/* Minimal iPad-style progress indicator while reading full-screen with chrome hidden */}
+        {!error && !isLoading && !showMarginOrnaments && !showChrome && (
+          <div
+            aria-hidden="true"
+            className="pointer-events-none fixed bottom-2.5 left-1/2 -translate-x-1/2 z-30 text-[11px] font-medium tabular-nums text-[var(--text-muted)]/70"
+          >
+            %{progressPercent}
+          </div>
+        )}
 
         {/* Open-book center spine shadow divider in two-column paginated mode */}
         {!error && !isLoading && isDoubleColumnActive && (
@@ -1141,53 +1467,89 @@ export function EpubReaderView({
         />
       )}
 
-      {/* Selection Popup Menu */}
+      {/* Floating Highlighter Pen Quick Bar */}
+      {!error && !isLoading && (
+        <HighlighterPenBar
+          active={highlighterMode}
+          activeColor={activeHighlightColor}
+          onSelectColor={setActiveHighlightColor}
+          onUndo={handleUndoLastHighlight}
+          canUndo={undoHighlights.length > 0}
+          onClose={() => setHighlighterMode(false)}
+          lastSavedLabel={highlightToast}
+          hintText="Cümleye dokunun veya metni sürükleyin"
+        />
+      )}
+
+      {/* Selection Popup Menu (8 colors + Note + Dictionary) */}
       {selectionPopup && (
         <div
           role="toolbar"
-          className="fixed z-[60] flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl"
+          className="fixed z-[60] max-w-[calc(100vw-1rem)] flex flex-col gap-2 px-3 py-2.5 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-strong)] shadow-2xl"
           style={{
-            left: `${selectionPopup.x}px`,
+            left: `${Math.max(150, Math.min(viewportWidth - 150, selectionPopup.x))}px`,
             top: `${selectionPopup.y}px`,
             transform: selectionPopup.placement === 'above' ? 'translate(-50%, -100%)' : 'translate(-50%, 0)',
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          {HIGHLIGHT_COLORS.map((c) => (
+          <div className="flex items-center gap-1.5 flex-wrap justify-center">
+            {HIGHLIGHT_COLORS.map((c) => {
+              const isActive = activeHighlightColor === c.id;
+              return (
+                <button
+                  key={c.id}
+                  type="button"
+                  onClick={() => void handleCreateHighlight(c.id)}
+                  title={`${c.label} ile çiz`}
+                  aria-label={`${c.label} ile çiz`}
+                  className={`w-8 h-8 rounded-full transition-transform hover:scale-110 cursor-pointer shadow-sm ${
+                    isActive ? 'ring-2 ring-offset-2 ring-[var(--accent)] ring-offset-[var(--bg-elevated)]' : ''
+                  }`}
+                  style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
+                />
+              );
+            })}
+          </div>
+          <div className="flex items-center justify-center gap-1.5 pt-1 border-t border-[var(--border-subtle)]">
             <button
-              key={c.id}
               type="button"
-              onClick={() => void handleCreateHighlight(c.id)}
-              title={`${c.label} ile çiz`}
-              className="w-8 h-8 rounded-full transition-transform hover:scale-110 cursor-pointer shadow-sm"
-              style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
-            />
-          ))}
-          <div className="w-px h-5 bg-[var(--border-subtle)] mx-0.5" />
-          <button
-            type="button"
-            onClick={() => {
-              setNoteModal({text: selectionPopup.text, cfiRange: selectionPopup.cfiRange});
-              clearIframeSelection();
-            }}
-            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
-          >
-            Not Ekle
-          </button>
-          <button
-            type="button"
-            onClick={() => void handleLookupDictionary()}
-            className="px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
-          >
-            Sözlük
-          </button>
-          <button
-            type="button"
-            onClick={clearIframeSelection}
-            className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+              onClick={() => {
+                setNoteModal({text: selectionPopup.text, cfiRange: selectionPopup.cfiRange});
+                clearIframeSelection();
+              }}
+              className="px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer whitespace-nowrap"
+            >
+              Not Ekle
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleLookupDictionary()}
+              className="px-3 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
+            >
+              Sözlük
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setHighlighterMode(true);
+                clearIframeSelection();
+              }}
+              title="Fosforlu Kalem Modunu Aç"
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
+            >
+              <Highlighter className="w-3.5 h-3.5" />
+              <span>Kalem</span>
+            </button>
+            <button
+              type="button"
+              onClick={clearIframeSelection}
+              aria-label="Kapat"
+              className="p-1 rounded-md text-[var(--text-muted)] hover:bg-[var(--bg-hover)] cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1226,7 +1588,7 @@ export function EpubReaderView({
               <button
                 type="button"
                 onClick={() =>
-                  void handleCreateHighlight('yellow', noteInput.trim() || undefined, {
+                  void handleCreateHighlight(activeHighlightColor, noteInput.trim() || undefined, {
                     text: noteModal.text,
                     cfiRange: noteModal.cfiRange,
                   })
@@ -1546,11 +1908,15 @@ export function EpubReaderView({
               {/* Quick Eye Protection Dimmer & Warmth link */}
               <button
                 type="button"
-                onClick={onToggleMarginOrnaments}
-                aria-pressed={showMarginOrnaments}
+                onClick={handleToggleFullScreenOrnaments}
+                aria-pressed={!showMarginOrnaments}
                 className="w-full flex items-center justify-between px-3 py-2 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-xs font-medium text-[var(--text-primary)] cursor-pointer hover:bg-[var(--bg-hover)]"
               >
-                <span>Kenar Süslerini Göster/Gizle</span>
+                <span>
+                  {showMarginOrnaments
+                    ? 'Kenar Süslerini Gizle (Tam Ekran)'
+                    : 'Kenar Süslerini Göster'}
+                </span>
                 {showMarginOrnaments ? (
                   <Eye className="w-4 h-4 text-[var(--accent)] shrink-0" />
                 ) : (

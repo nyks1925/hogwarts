@@ -29,7 +29,15 @@ export interface BookFileRecord {
   data: ArrayBuffer;
 }
 
-export type HighlightColor = 'yellow' | 'green' | 'pink';
+export type HighlightColor =
+  | 'yellow'
+  | 'green'
+  | 'pink'
+  | 'blue'
+  | 'purple'
+  | 'orange'
+  | 'teal'
+  | 'coral';
 
 export interface HighlightRect {
   x: number;

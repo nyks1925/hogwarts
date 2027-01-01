@@ -74,7 +74,7 @@ export function HighlightsDrawer({
             <div
               role="tablist"
               aria-label="Alıntı rengine göre filtrele"
-              className="inline-flex items-center gap-1 p-0.5 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
+              className="flex flex-wrap items-center gap-1 p-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]"
             >
               <button
                 type="button"

@@ -26,7 +26,55 @@ export const HIGHLIGHT_COLORS: HighlightColorMeta[] = [
     swatch: '#F9A8D4',
     border: 'rgba(180, 48, 114, 0.42)',
   },
+  {
+    id: 'blue',
+    label: 'Mavi',
+    swatch: '#93C5FD',
+    border: 'rgba(37, 99, 235, 0.42)',
+  },
+  {
+    id: 'purple',
+    label: 'Lavanta',
+    swatch: '#D8B4FE',
+    border: 'rgba(126, 34, 206, 0.4)',
+  },
+  {
+    id: 'orange',
+    label: 'Turuncu',
+    swatch: '#FDBA74',
+    border: 'rgba(194, 65, 12, 0.42)',
+  },
+  {
+    id: 'teal',
+    label: 'Turkuaz',
+    swatch: '#5EEAD4',
+    border: 'rgba(15, 118, 110, 0.42)',
+  },
+  {
+    id: 'coral',
+    label: 'Mercan',
+    swatch: '#FCA5A5',
+    border: 'rgba(185, 28, 28, 0.42)',
+  },
 ];
+
+const HIGHLIGHT_PREF_KEY = 'sayfa_active_highlight_color_v1';
+
+export function getStoredHighlightColor(): HighlightColor {
+  try {
+    const raw = window.localStorage.getItem(HIGHLIGHT_PREF_KEY);
+    if (HIGHLIGHT_COLORS.some((c) => c.id === raw)) {
+      return raw as HighlightColor;
+    }
+  } catch {}
+  return 'yellow';
+}
+
+export function saveStoredHighlightColor(color: HighlightColor): void {
+  try {
+    window.localStorage.setItem(HIGHLIGHT_PREF_KEY, color);
+  } catch {}
+}
 
 export function getHighlightColorLabel(color: HighlightColor): string {
   return HIGHLIGHT_COLORS.find((c) => c.id === color)?.label ?? color;

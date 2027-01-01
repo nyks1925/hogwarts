@@ -1,6 +1,8 @@
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
+import type {CSSProperties, PointerEvent as ReactPointerEvent} from 'react';
+import {getHighlightSwatch} from '../lib/highlights';
 import type {PdfDocumentProxy, PdfRenderTask} from '../lib/pdf';
-import type {ThemeMode} from '../types';
+import type {BookHighlight, HighlightColor, HighlightRect, ThemeMode} from '../types';
 
 interface PdfPageCanvasItemProps {
   pdfDoc: PdfDocumentProxy;
@@ -11,6 +13,17 @@ interface PdfPageCanvasItemProps {
   canApplyThemeFilter: boolean;
   isDarkTheme: boolean;
   aspectRatio: number;
+  pageHighlights: BookHighlight[];
+  highlighterMode: boolean;
+  activeHighlightColor: HighlightColor;
+  pulsedHighlightId?: string | null;
+  onCreateHighlight: (
+    pageNumber: number,
+    text: string,
+    rects: HighlightRect[],
+    color: HighlightColor,
+  ) => void;
+  onTapHighlight?: (hl: BookHighlight, clientX: number, clientY: number) => void;
   onBecomeVisible: (pageNumber: number) => void;
 }
 
@@ -23,12 +36,135 @@ function PdfPageCanvasItem({
   canApplyThemeFilter,
   isDarkTheme,
   aspectRatio,
+  pageHighlights,
+  highlighterMode,
+  activeHighlightColor,
+  pulsedHighlightId,
+  onCreateHighlight,
+  onTapHighlight,
   onBecomeVisible,
 }: PdfPageCanvasItemProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
+
+  const [drawState, setDrawState] = useState<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    pointerId: number;
+  } | null>(null);
+  const drawStateRef = useRef<{
+    startX: number;
+    startY: number;
+    currX: number;
+    currY: number;
+    pointerId: number;
+  } | null>(null);
+
+  const finishDraw = useCallback(
+    (clientX: number, clientY: number) => {
+      const active = drawStateRef.current;
+      if (!active) return;
+      drawStateRef.current = null;
+      setDrawState(null);
+
+      const pageEl = wrapperRef.current;
+      if (!pageEl) return;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
+      const dxPx = Math.abs(active.currX - active.startX) * pageRect.width;
+      const dyPx = Math.abs(active.currY - active.startY) * pageRect.height;
+
+      if (dxPx < 10 && dyPx < 10) {
+        if (onTapHighlight && pageHighlights.length > 0) {
+          const hit = pageHighlights.find((hl) =>
+            hl.rects.some(
+              (r) =>
+                active.currX >= r.x - 0.008 &&
+                active.currX <= r.x + r.w + 0.008 &&
+                active.currY >= r.y - 0.008 &&
+                active.currY <= r.y + r.h + 0.008,
+            ),
+          );
+          if (hit) {
+            onTapHighlight(hit, clientX, clientY);
+          }
+        }
+        return;
+      }
+
+      const rawLeft = Math.min(active.startX, active.currX);
+      const rawRight = Math.max(active.startX, active.currX);
+      const rawTop = Math.min(active.startY, active.currY);
+      const rawBottom = Math.max(active.startY, active.currY);
+
+      const minStripH = 0.022;
+      const rawH = rawBottom - rawTop;
+      const top = rawH < minStripH ? Math.max(0, (rawTop + rawBottom) / 2 - minStripH / 2) : rawTop;
+      const height = rawH < minStripH ? minStripH : rawH;
+      const width = Math.max(0.02, rawRight - rawLeft);
+
+      const finalRects: HighlightRect[] = [
+        {x: rawLeft, y: top, w: Math.min(1 - rawLeft, width), h: Math.min(1 - top, height)},
+      ];
+      onCreateHighlight(pageNumber, 'Çizili bölüm', finalRects, activeHighlightColor);
+    },
+    [activeHighlightColor, onCreateHighlight, onTapHighlight, pageHighlights, pageNumber],
+  );
+
+  // Global fallback listeners so a fast drag outside page borders still completes cleanly
+  useEffect(() => {
+    if (!drawState) return;
+    const onWinMove = (e: PointerEvent) => {
+      const active = drawStateRef.current;
+      if (!active || active.pointerId !== e.pointerId) return;
+      const pageEl = wrapperRef.current;
+      if (!pageEl) return;
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const next = {...active, currX: nx, currY: ny};
+      drawStateRef.current = next;
+      setDrawState(next);
+    };
+    const onWinUp = (e: PointerEvent) => {
+      const active = drawStateRef.current;
+      if (!active || active.pointerId !== e.pointerId) return;
+      finishDraw(e.clientX, e.clientY);
+    };
+    window.addEventListener('pointermove', onWinMove, {passive: true});
+    window.addEventListener('pointerup', onWinUp);
+    window.addEventListener('pointercancel', onWinUp);
+    return () => {
+      window.removeEventListener('pointermove', onWinMove);
+      window.removeEventListener('pointerup', onWinUp);
+      window.removeEventListener('pointercancel', onWinUp);
+    };
+  }, [drawState, finishDraw]);
+
+  const handleDrawPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (!highlighterMode) return;
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    const pageEl = wrapperRef.current;
+    if (!pageEl) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const rect = pageEl.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
+    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {}
+    const next = {startX: nx, startY: ny, currX: nx, currY: ny, pointerId: e.pointerId};
+    drawStateRef.current = next;
+    setDrawState(next);
+  };
 
   useEffect(() => {
     const el = wrapperRef.current;
@@ -114,11 +250,14 @@ function PdfPageCanvasItem({
     <div
       ref={wrapperRef}
       data-pdf-page={pageNumber}
-      className="relative mx-auto rounded-[3px] bg-white overflow-hidden shrink-0"
+      className={`relative mx-auto rounded-[3px] bg-white overflow-hidden shrink-0 ${
+        highlighterMode ? 'ring-2 ring-[var(--accent)]/45' : ''
+      }`}
       style={{
         minWidth: `${estWidth}px`,
         minHeight: shouldRender ? undefined : `${estHeight}px`,
         boxShadow: 'var(--page-shadow)',
+        isolation: 'isolate',
       }}
     >
       <canvas
@@ -137,14 +276,82 @@ function PdfPageCanvasItem({
           aria-hidden="true"
           className="absolute inset-0 pointer-events-none"
           style={{
+            zIndex: 1,
             backgroundColor: 'rgba(217, 155, 102, 0.24)',
             mixBlendMode: 'multiply',
           }}
         />
       )}
+
+      {/* Existing saved highlights on this page */}
+      <div
+        aria-hidden="true"
+        className="absolute inset-0 pointer-events-none overflow-hidden"
+        style={{
+          zIndex: 2,
+          mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+        }}
+      >
+        {pageHighlights.map((hl) => {
+          const isPulsed = pulsedHighlightId === hl.id;
+          return hl.rects.map((rect, idx) => (
+            <div
+              key={`${hl.id}_${idx}`}
+              data-color={hl.color}
+              className={`pdf-highlight-rect ${isPulsed ? 'pdf-highlight-pulse' : ''}`}
+              style={{
+                left: `${rect.x * 100}%`,
+                top: `${rect.y * 100}%`,
+                width: `${rect.w * 100}%`,
+                height: `${rect.h * 100}%`,
+                pointerEvents: 'none',
+              }}
+            />
+          ));
+        })}
+      </div>
+
+      {/* Direct swipe-to-highlight overlay (active when Fosforlu Kalem Modu is ON) */}
+      {highlighterMode && (
+        <div
+          role="presentation"
+          aria-label={`Sayfa ${pageNumber} fosforlu kalem çizim alanı`}
+          onPointerDown={handleDrawPointerDown}
+          onClick={(e) => e.stopPropagation()}
+          className="absolute inset-0 z-10 touch-none cursor-crosshair"
+          style={{backgroundColor: 'rgba(255, 255, 255, 0.002)'}}
+        >
+          {drawState && (() => {
+            const left = Math.min(drawState.startX, drawState.currX);
+            const right = Math.max(drawState.startX, drawState.currX);
+            const topRaw = Math.min(drawState.startY, drawState.currY);
+            const bottomRaw = Math.max(drawState.startY, drawState.currY);
+            const minH = 0.022;
+            const hRaw = bottomRaw - topRaw;
+            const top = hRaw < minH ? Math.max(0, (topRaw + bottomRaw) / 2 - minH / 2) : topRaw;
+            const height = hRaw < minH ? minH : hRaw;
+            return (
+              <div
+                aria-hidden="true"
+                className="absolute pointer-events-none rounded-[3px]"
+                style={{
+                  left: `${left * 100}%`,
+                  top: `${top * 100}%`,
+                  width: `${Math.max(0.015, right - left) * 100}%`,
+                  height: `${height * 100}%`,
+                  backgroundColor: getHighlightSwatch(activeHighlightColor),
+                  opacity: isDarkTheme && canApplyThemeFilter ? 0.5 : 0.45,
+                  mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
+                }}
+              />
+            );
+          })()}
+        </div>
+      )}
+
       <span
         aria-hidden="true"
-        className="pointer-events-none absolute bottom-2 right-2.5 px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums bg-black/45 text-white/90"
+        className="pointer-events-none absolute bottom-2 right-2.5 z-20 px-2 py-0.5 rounded-full text-[10px] font-medium tabular-nums bg-black/45 text-white/90"
       >
         {pageNumber}
       </span>
@@ -161,6 +368,18 @@ interface PdfContinuousViewProps {
   theme: ThemeMode;
   canApplyThemeFilter: boolean;
   isDarkTheme: boolean;
+  fullScreen?: boolean;
+  highlights: BookHighlight[];
+  highlighterMode: boolean;
+  activeHighlightColor: HighlightColor;
+  pulsedHighlightId?: string | null;
+  onCreateHighlight: (
+    pageNumber: number,
+    text: string,
+    rects: HighlightRect[],
+    color: HighlightColor,
+  ) => void;
+  onTapHighlight?: (hl: BookHighlight, clientX: number, clientY: number) => void;
   onActivePageChange: (page: number) => void;
   onToggleChrome: () => void;
 }
@@ -174,6 +393,13 @@ export function PdfContinuousView({
   theme,
   canApplyThemeFilter,
   isDarkTheme,
+  fullScreen = false,
+  highlights,
+  highlighterMode,
+  activeHighlightColor,
+  pulsedHighlightId,
+  onCreateHighlight,
+  onTapHighlight,
   onActivePageChange,
   onToggleChrome,
 }: PdfContinuousViewProps) {
@@ -181,7 +407,9 @@ export function PdfContinuousView({
   const [aspectRatio, setAspectRatio] = useState(1.414);
   const initialScrolledRef = useRef(false);
 
-  const pageWidth = Math.max(260, Math.min(860, containerWidth - (containerWidth >= 640 ? 64 : 20)));
+  const pageWidth = fullScreen
+    ? Math.max(280, Math.min(1160, containerWidth - (containerWidth >= 640 ? 24 : 8)))
+    : Math.max(260, Math.min(860, containerWidth - (containerWidth >= 640 ? 64 : 20)));
 
   useEffect(() => {
     let active = true;
@@ -216,8 +444,12 @@ export function PdfContinuousView({
   return (
     <div
       ref={scrollContainerRef}
-      onClick={onToggleChrome}
-      className="w-full h-full overflow-y-auto overflow-x-auto px-2 sm:px-6 pt-20 pb-24"
+      onClick={() => {
+        if (!highlighterMode) onToggleChrome();
+      }}
+      className={`w-full h-full overflow-y-auto overflow-x-auto ${
+        fullScreen ? 'px-1 sm:px-3 pt-3 pb-10' : 'px-2 sm:px-6 pt-20 pb-24'
+      }`}
     >
       <div className="flex flex-col items-center gap-5 w-max min-w-full mx-auto">
         {pages.map((pageNumber) => (
@@ -231,6 +463,12 @@ export function PdfContinuousView({
             canApplyThemeFilter={canApplyThemeFilter}
             isDarkTheme={isDarkTheme}
             aspectRatio={aspectRatio}
+            pageHighlights={highlights.filter((h) => h.page === pageNumber)}
+            highlighterMode={highlighterMode}
+            activeHighlightColor={activeHighlightColor}
+            pulsedHighlightId={pulsedHighlightId}
+            onCreateHighlight={onCreateHighlight}
+            onTapHighlight={onTapHighlight}
             onBecomeVisible={onActivePageChange}
           />
         ))}
