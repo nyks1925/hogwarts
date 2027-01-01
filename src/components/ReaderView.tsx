@@ -1119,6 +1119,8 @@ export function ReaderView({
           enabled={layoutSettings.rulerEnabled}
           styleMode={layoutSettings.rulerStyle}
           heightLines={layoutSettings.rulerHeightLines}
+          moveMode={layoutSettings.rulerMoveMode}
+          onMoveModeChange={(mode) => updateLayoutSettings({rulerMoveMode: mode})}
           yPercent={layoutSettings.rulerYPercent}
           onYPercentChange={(pct) => updateLayoutSettings({rulerYPercent: pct})}
           lineHeightPx={Math.round(26 * Math.min(1.5, zoom))}

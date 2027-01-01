@@ -2,6 +2,7 @@ export type ColumnMode = 'single' | 'double';
 export type FlowMode = 'paginated' | 'scrolled';
 export type RulerStyle = 'highlight' | 'focus';
 export type RulerHeightLines = 1 | 2 | 3;
+export type RulerMoveMode = 'follow' | 'drag';
 
 export interface ReaderLayoutSettings {
   columnMode: ColumnMode;
@@ -9,11 +10,19 @@ export interface ReaderLayoutSettings {
   rulerEnabled: boolean;
   rulerStyle: RulerStyle;
   rulerHeightLines: RulerHeightLines;
-  rulerYPercent: number; // 10 to 90 for touch/initial vertical position
+  rulerMoveMode: RulerMoveMode;
+  rulerYPercent: number; // 8 to 92 for vertical position
 }
 
 export const READER_LAYOUT_STORAGE_KEY = 'sayfa_reader_layout_v1';
 export const DOUBLE_COLUMN_MIN_WIDTH = 768;
+
+function detectDefaultRulerMoveMode(): RulerMoveMode {
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    return window.matchMedia('(hover: hover) and (pointer: fine)').matches ? 'follow' : 'drag';
+  }
+  return 'drag';
+}
 
 export const DEFAULT_READER_LAYOUT: ReaderLayoutSettings = {
   columnMode: 'single',
@@ -21,13 +30,15 @@ export const DEFAULT_READER_LAYOUT: ReaderLayoutSettings = {
   rulerEnabled: false,
   rulerStyle: 'highlight',
   rulerHeightLines: 1,
+  rulerMoveMode: 'follow',
   rulerYPercent: 46,
 };
 
 export function getStoredReaderLayout(): ReaderLayoutSettings {
+  const defaultMove = detectDefaultRulerMoveMode();
   try {
     const raw = window.localStorage.getItem(READER_LAYOUT_STORAGE_KEY);
-    if (!raw) return DEFAULT_READER_LAYOUT;
+    if (!raw) return {...DEFAULT_READER_LAYOUT, rulerMoveMode: defaultMove};
     const parsed = JSON.parse(raw) as Partial<ReaderLayoutSettings>;
 
     const columnMode: ColumnMode =
@@ -57,9 +68,14 @@ export function getStoredReaderLayout(): ReaderLayoutSettings {
         ? parsed.rulerHeightLines
         : DEFAULT_READER_LAYOUT.rulerHeightLines;
 
+    const rulerMoveMode: RulerMoveMode =
+      parsed.rulerMoveMode === 'follow' || parsed.rulerMoveMode === 'drag'
+        ? parsed.rulerMoveMode
+        : defaultMove;
+
     const rawY = Number(parsed.rulerYPercent);
     const rulerYPercent = Number.isFinite(rawY)
-      ? Math.max(10, Math.min(90, rawY))
+      ? Math.max(8, Math.min(92, rawY))
       : DEFAULT_READER_LAYOUT.rulerYPercent;
 
     return {
@@ -68,10 +84,11 @@ export function getStoredReaderLayout(): ReaderLayoutSettings {
       rulerEnabled,
       rulerStyle,
       rulerHeightLines,
+      rulerMoveMode,
       rulerYPercent,
     };
   } catch {
-    return DEFAULT_READER_LAYOUT;
+    return {...DEFAULT_READER_LAYOUT, rulerMoveMode: defaultMove};
   }
 }
 

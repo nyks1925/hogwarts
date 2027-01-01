@@ -230,6 +230,41 @@ export function ReaderLayoutControls({
               })}
             </div>
           </div>
+
+          <div className="space-y-1">
+            <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+              Hareket Modu
+            </span>
+            <div className="grid grid-cols-2 gap-1.5">
+              <button
+                type="button"
+                onClick={() => onChange({rulerMoveMode: 'drag', rulerEnabled: true})}
+                aria-pressed={layout.rulerMoveMode === 'drag'}
+                className={`py-1.5 px-2 rounded-xl border text-[11px] font-medium transition-all cursor-pointer ${
+                  layout.rulerMoveMode === 'drag'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-xs'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                Serbest Sürükle
+              </button>
+              <button
+                type="button"
+                onClick={() => onChange({rulerMoveMode: 'follow', rulerEnabled: true})}
+                aria-pressed={layout.rulerMoveMode === 'follow'}
+                className={`py-1.5 px-2 rounded-xl border text-[11px] font-medium transition-all cursor-pointer ${
+                  layout.rulerMoveMode === 'follow'
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-xs'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-primary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                İmleç Takibi
+              </button>
+            </div>
+            <p className="text-[10px] text-[var(--text-muted)] leading-snug pt-0.5">
+              Sol/sağ kenar tutamaçlarıyla sürükleyin veya Shift + ↑/↓ tuşlarını kullanın.
+            </p>
+          </div>
         </div>
       </div>
     </div>

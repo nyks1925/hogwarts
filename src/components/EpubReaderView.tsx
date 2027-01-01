@@ -134,6 +134,7 @@ export function EpubReaderView({
   const highlightsRef = useRef<BookHighlight[]>([]);
   const layoutSettingsRef = useRef<ReaderLayoutSettings>(layoutSettings);
   const rulerRafRef = useRef<number | null>(null);
+  const rulerLastYRef = useRef<number | null>(null);
   const [bookReadyTick, setBookReadyTick] = useState(0);
 
   const effectiveColumnMode = resolveEffectiveColumnMode(
@@ -506,15 +507,17 @@ export function EpubReaderView({
         }
       };
 
-      const handleIframeMouseMove = (e: MouseEvent) => {
+      const handleIframeMouseMove = (e: MouseEvent | PointerEvent) => {
         if (!layoutSettingsRef.current.rulerEnabled) return;
         const frameEl = win.frameElement as HTMLElement | null;
-        const frameRect = frameEl?.getBoundingClientRect();
-        const absY = (frameRect?.top ?? 0) + e.clientY;
+        const frameRect = frameEl?.getBoundingClientRect() ?? viewerRef.current?.getBoundingClientRect();
+        rulerLastYRef.current = (frameRect?.top ?? 0) + e.clientY;
         if (rulerRafRef.current !== null) return;
         rulerRafRef.current = window.requestAnimationFrame(() => {
           rulerRafRef.current = null;
-          setRulerExternalY(absY);
+          if (rulerLastYRef.current !== null) {
+            setRulerExternalY(rulerLastYRef.current);
+          }
         });
       };
 
@@ -611,6 +614,7 @@ export function EpubReaderView({
 
       doc.addEventListener('keydown', handleIframeKeyDown);
       doc.addEventListener('mousemove', handleIframeMouseMove, {passive: true});
+      doc.addEventListener('pointermove', handleIframeMouseMove, {passive: true});
       doc.addEventListener('touchstart', handleIframeTouchStart, {passive: true});
       doc.addEventListener('touchend', handleIframeTouchEnd, {passive: true});
       doc.addEventListener('click', handleIframeClick);
@@ -619,6 +623,7 @@ export function EpubReaderView({
         contentSet.delete(contents);
         doc.removeEventListener('keydown', handleIframeKeyDown);
         doc.removeEventListener('mousemove', handleIframeMouseMove);
+        doc.removeEventListener('pointermove', handleIframeMouseMove);
         doc.removeEventListener('touchstart', handleIframeTouchStart);
         doc.removeEventListener('touchend', handleIframeTouchEnd);
         doc.removeEventListener('click', handleIframeClick);
@@ -1115,6 +1120,8 @@ export function EpubReaderView({
           enabled={layoutSettings.rulerEnabled}
           styleMode={layoutSettings.rulerStyle}
           heightLines={layoutSettings.rulerHeightLines}
+          moveMode={layoutSettings.rulerMoveMode}
+          onMoveModeChange={(mode) => updateLayoutSettings({rulerMoveMode: mode})}
           yPercent={layoutSettings.rulerYPercent}
           onYPercentChange={(pct) => updateLayoutSettings({rulerYPercent: pct})}
           lineHeightPx={epubSettings.fontSize * epubSettings.lineHeight}
