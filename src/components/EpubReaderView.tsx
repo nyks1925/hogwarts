@@ -12,6 +12,7 @@ import {
   EyeOff,
   Loader2,
   Menu,
+  Minimize2,
   Moon,
   PenLine,
   RotateCcw,
@@ -84,6 +85,7 @@ import type {
 } from '../types';
 import {FreehandSketchLayer} from './FreehandSketchLayer';
 import {FreehandToolbar} from './FreehandToolbar';
+import {FullscreenQuickDock} from './FullscreenQuickDock';
 import {emitLumosSpark} from './LumosTouchSpark';
 import {QuotesNotesTab} from './QuotesNotesTab';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
@@ -1274,7 +1276,7 @@ export function EpubReaderView({
 
       {/* Top Bar */}
       <header
-        className={`absolute top-0 inset-x-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pt-safe transition-all duration-200 ${
+        className={`absolute top-0 inset-x-0 z-[55] border-b border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pt-safe transition-all duration-200 ${
           showChrome ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-full pointer-events-none'
         }`}
       >
@@ -1403,6 +1405,18 @@ export function EpubReaderView({
             >
               Aa
             </button>
+
+            {!showMarginOrnaments && (
+              <button
+                type="button"
+                onClick={handleToggleFullScreenOrnaments}
+                title="Tam ekrandan çık"
+                aria-label="Tam ekrandan çık"
+                className="p-2 rounded-lg text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1544,6 +1558,23 @@ export function EpubReaderView({
           onNextPage={goNextPage}
         />
       )}
+
+      {/* Always-accessible quick dock while bars are hidden in full-screen / focus mode */}
+      <FullscreenQuickDock
+        visible={!showChrome && !error && !isLoading && !activeDrawer && !noteModal && !dictionaryWord}
+        isFullScreen={!showMarginOrnaments}
+        isBookmarked={isCurrentBookmarked}
+        isAaOpen={isAaOpen}
+        onBackToLibrary={onClose}
+        onToggleBookmark={() => void handleToggleBookmark()}
+        onToggleAa={() => {
+          setAaTab('typography');
+          setIsAaOpen((v) => !v);
+        }}
+        onOpenMenu={() => setActiveDrawer('toc')}
+        onShowBars={() => setShowChrome(true)}
+        onExitFullScreen={handleToggleFullScreenOrnaments}
+      />
 
       {/* Floating Quick Trigger for Unified Drawing & Highlighter Mode */}
       {!error && !isLoading && !drawingMode && !activeDrawer && !noteModal && !dictionaryWord && !selectionPopup && !editHighlightPopup && (
@@ -2402,7 +2433,7 @@ export function EpubReaderView({
 
       {/* Kindle Footer Bar with Explicit Prev / Next Buttons */}
       <footer
-        className={`absolute bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pb-safe transition-all duration-200 ${
+        className={`absolute bottom-0 inset-x-0 z-[53] border-t border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pb-safe transition-all duration-200 ${
           showChrome ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-full pointer-events-none'
         }`}
       >

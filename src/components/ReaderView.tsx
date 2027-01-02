@@ -11,6 +11,7 @@ import {
   Loader2,
   Maximize2,
   Menu,
+  Minimize2,
   Minus,
   Moon,
   PenLine,
@@ -70,6 +71,7 @@ import type {
 } from '../types';
 import {FreehandSketchLayer} from './FreehandSketchLayer';
 import {FreehandToolbar} from './FreehandToolbar';
+import {FullscreenQuickDock} from './FullscreenQuickDock';
 import {PdfContinuousView} from './PdfContinuousView';
 import {QuotesNotesTab} from './QuotesNotesTab';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
@@ -1043,7 +1045,7 @@ export function ReaderView({
 
       {/* Top Auto-Hiding Bar */}
       <header
-        className={`absolute top-0 inset-x-0 z-30 border-b border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pt-safe transition-all duration-200 ${
+        className={`absolute top-0 inset-x-0 z-[55] border-b border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pt-safe transition-all duration-200 ${
           showChrome ? 'opacity-100 translate-y-0' : 'opacity-0 -translate-y-full pointer-events-none'
         }`}
       >
@@ -1151,6 +1153,18 @@ export function ReaderView({
             >
               Aa
             </button>
+
+            {!showMarginOrnaments && (
+              <button
+                type="button"
+                onClick={handleToggleFullScreenOrnaments}
+                title="Tam ekrandan çık"
+                aria-label="Tam ekrandan çık"
+                className="p-2 rounded-lg text-[var(--accent)] hover:bg-[var(--accent-soft)] cursor-pointer"
+              >
+                <Minimize2 className="w-4 h-4" />
+              </button>
+            )}
 
             <button
               type="button"
@@ -1449,6 +1463,20 @@ export function ReaderView({
           theme={theme}
         />
       )}
+
+      {/* Always-accessible quick dock while bars are hidden in full-screen / focus mode */}
+      <FullscreenQuickDock
+        visible={!showChrome && !docError && !isLoadingDoc && !activeDrawer && !noteModal && !dictionaryWord}
+        isFullScreen={!showMarginOrnaments}
+        isBookmarked={isCurrentBookmarked}
+        isAaOpen={isAaOpen}
+        onBackToLibrary={onClose}
+        onToggleBookmark={() => void handleToggleBookmark()}
+        onToggleAa={() => setIsAaOpen((v) => !v)}
+        onOpenMenu={() => setActiveDrawer('highlights')}
+        onShowBars={() => setShowChrome(true)}
+        onExitFullScreen={handleToggleFullScreenOrnaments}
+      />
 
       {/* Floating Quick Trigger for Unified Drawing & Highlighter Mode */}
       {!docError && !isLoadingDoc && !drawingMode && !activeDrawer && !noteModal && !dictionaryWord && !palette && (
@@ -1924,7 +1952,7 @@ export function ReaderView({
 
       {/* Kindle Footer Bar with Prev / Slider / Next */}
       <footer
-        className={`absolute bottom-0 inset-x-0 z-30 border-t border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pb-safe transition-all duration-200 ${
+        className={`absolute bottom-0 inset-x-0 z-[53] border-t border-[var(--border-subtle)] bg-[var(--bg-bar)] backdrop-blur-md pb-safe transition-all duration-200 ${
           showChrome ? 'opacity-100 translate-y-0' : 'opacity-0 translate-y-full pointer-events-none'
         }`}
       >
