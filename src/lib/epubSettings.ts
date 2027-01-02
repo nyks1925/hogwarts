@@ -269,12 +269,16 @@ body {
   box-sizing: border-box !important;
   -webkit-font-smoothing: antialiased !important;
   text-rendering: optimizeLegibility !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
 }
 
 body *:not(svg):not(path):not(code):not(pre) {
   font-family: ${font.cssStack} !important;
   color: ${palette.fg} !important;
   line-height: ${settings.lineHeight} !important;
+  user-select: text !important;
+  -webkit-user-select: text !important;
 }
 
 p, div, li, blockquote, dd, dt {

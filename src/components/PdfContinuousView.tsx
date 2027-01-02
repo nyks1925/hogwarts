@@ -45,6 +45,7 @@ function PdfPageCanvasItem({
   onBecomeVisible,
 }: PdfPageCanvasItemProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
+  const drawOverlayRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
@@ -79,7 +80,7 @@ function PdfPageCanvasItem({
       const dxPx = Math.abs(active.currX - active.startX) * pageRect.width;
       const dyPx = Math.abs(active.currY - active.startY) * pageRect.height;
 
-      if (dxPx < 10 && dyPx < 10) {
+      if (dxPx < 4 && dyPx < 4) {
         if (onTapHighlight && pageHighlights.length > 0) {
           const hit = pageHighlights.find((hl) =>
             hl.rects.some(
@@ -116,9 +117,11 @@ function PdfPageCanvasItem({
     [activeHighlightColor, onCreateHighlight, onTapHighlight, pageHighlights, pageNumber],
   );
 
-  // Global fallback listeners so a fast drag outside page borders still completes cleanly
+  const isDrawing = drawState !== null;
+
+  // Global fallback listeners attached once per drag (never torn down mid-stroke)
   useEffect(() => {
-    if (!drawState) return;
+    if (!isDrawing) return;
     const onWinMove = (e: PointerEvent) => {
       const active = drawStateRef.current;
       if (!active || active.pointerId !== e.pointerId) return;
@@ -145,10 +148,71 @@ function PdfPageCanvasItem({
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
     };
-  }, [drawState, finishDraw]);
+  }, [finishDraw, isDrawing]);
+
+  // Passive:false touch listeners on continuous page draw overlay so iPadOS never scrolls mid-stroke
+  useEffect(() => {
+    if (!highlighterMode) return;
+    const overlayEl = drawOverlayRef.current;
+    if (!overlayEl) return;
+
+    const onTouchStart = (e: globalThis.TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      const pageEl = wrapperRef.current;
+      if (!pageEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const touch = e.touches[0];
+      const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
+      const next = {startX: nx, startY: ny, currX: nx, currY: ny, pointerId: -1};
+      drawStateRef.current = next;
+      setDrawState(next);
+    };
+
+    const onTouchMove = (e: globalThis.TouchEvent) => {
+      const active = drawStateRef.current;
+      if (!active || active.pointerId !== -1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const pageEl = wrapperRef.current;
+      const touch = e.touches[0];
+      if (!pageEl || !touch) return;
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
+      const next = {...active, currX: nx, currY: ny};
+      drawStateRef.current = next;
+      setDrawState(next);
+    };
+
+    const onTouchEnd = (e: globalThis.TouchEvent) => {
+      const active = drawStateRef.current;
+      if (!active || active.pointerId !== -1) return;
+      const touch = e.changedTouches[0];
+      e.preventDefault();
+      e.stopPropagation();
+      finishDraw(touch?.clientX ?? 0, touch?.clientY ?? 0);
+    };
+
+    overlayEl.addEventListener('touchstart', onTouchStart, {capture: true, passive: false});
+    overlayEl.addEventListener('touchmove', onTouchMove, {capture: true, passive: false});
+    overlayEl.addEventListener('touchend', onTouchEnd, {capture: true, passive: false});
+    overlayEl.addEventListener('touchcancel', onTouchEnd, {capture: true, passive: false});
+    return () => {
+      overlayEl.removeEventListener('touchstart', onTouchStart, {capture: true});
+      overlayEl.removeEventListener('touchmove', onTouchMove, {capture: true});
+      overlayEl.removeEventListener('touchend', onTouchEnd, {capture: true});
+      overlayEl.removeEventListener('touchcancel', onTouchEnd, {capture: true});
+    };
+  }, [finishDraw, highlighterMode]);
 
   const handleDrawPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!highlighterMode) return;
+    if (e.pointerType === 'touch') return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     const pageEl = wrapperRef.current;
     if (!pageEl) return;
@@ -158,9 +222,6 @@ function PdfPageCanvasItem({
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
     const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {}
     const next = {startX: nx, startY: ny, currX: nx, currY: ny, pointerId: e.pointerId};
     drawStateRef.current = next;
     setDrawState(next);
@@ -314,6 +375,7 @@ function PdfPageCanvasItem({
       {/* Direct swipe-to-highlight overlay (active when Fosforlu Kalem Modu is ON) */}
       {highlighterMode && (
         <div
+          ref={drawOverlayRef}
           role="presentation"
           aria-label={`Sayfa ${pageNumber} fosforlu kalem çizim alanı`}
           onPointerDown={handleDrawPointerDown}

@@ -718,9 +718,16 @@ export function ReaderView({
       return;
     }
 
-    // Hit-test existing highlights so user can recolor or delete
-    const pageEl = pageFrameRef.current;
-    if (pageEl && currentPageHighlights.length > 0) {
+    // Hit-test existing highlights (left and optional right facing page) so user can recolor or delete
+    const hitCandidates: Array<{el: HTMLDivElement | null; list: BookHighlight[]}> = [
+      {el: pageFrameRef.current, list: currentPageHighlights},
+      ...(showRightSpreadPage
+        ? [{el: secondPageFrameRef.current, list: secondPageHighlights}]
+        : []),
+    ];
+    for (const candidate of hitCandidates) {
+      const pageEl = candidate.el;
+      if (!pageEl || candidate.list.length === 0) continue;
       const pageRect = pageEl.getBoundingClientRect();
       if (
         event.clientX >= pageRect.left &&
@@ -733,7 +740,7 @@ export function ReaderView({
         const relX = (event.clientX - pageRect.left) / pageRect.width;
         const relY = (event.clientY - pageRect.top) / pageRect.height;
 
-        const hit = currentPageHighlights.find((hl) =>
+        const hit = candidate.list.find((hl) =>
           hl.rects.some(
             (r) =>
               relX >= r.x - 0.006 &&
@@ -862,7 +869,7 @@ export function ReaderView({
         active.pageNumber === currentPage + 1 ? secondPageHighlights : currentPageHighlights;
 
       // Short tap: let user tap an existing highlight to recolor/delete it
-      if (dxPx < 10 && dyPx < 10) {
+      if (dxPx < 4 && dyPx < 4) {
         const hit = targetHighlights.find((hl) =>
           hl.rects.some(
             (r) =>
@@ -985,9 +992,11 @@ export function ReaderView({
     ],
   );
 
-  // Global fallback listeners so drags outside page borders still finish cleanly
+  const isDrawing = drawState !== null;
+
+  // Global listeners attached once per drag (never torn down mid-stroke)
   useEffect(() => {
-    if (!drawState) return;
+    if (!isDrawing) return;
     const onWinMove = (e: PointerEvent) => {
       const active = drawStateRef.current;
       if (!active || active.pointerId !== e.pointerId) return;
@@ -1014,23 +1023,100 @@ export function ReaderView({
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
     };
-  }, [drawState, finishDraw, getPageFrameEl]);
+  }, [finishDraw, getPageFrameEl, isDrawing]);
+
+  // Block native touch scroll/callout on PDF draw frames when Pen Mode is ON (critical for iPadOS Safari)
+  useEffect(() => {
+    if (!highlighterMode || layoutSettings.flowMode === 'scrolled') return;
+    const frames = [pageFrameRef.current, secondPageFrameRef.current].filter(
+      (el): el is HTMLDivElement => Boolean(el),
+    );
+    if (frames.length === 0) return;
+
+    const handleTouchMove = (e: globalThis.TouchEvent) => {
+      if (!highlighterModeRef.current) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const active = drawStateRef.current;
+      if (!active) return;
+      const touch = e.touches[0];
+      const pageEl = getPageFrameEl(active.pageNumber);
+      if (!touch || !pageEl) return;
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
+      const next = {...active, currX: nx, currY: ny};
+      drawStateRef.current = next;
+      setDrawState(next);
+    };
+
+    const handleTouchEnd = (e: globalThis.TouchEvent) => {
+      if (!highlighterModeRef.current) return;
+      const active = drawStateRef.current;
+      if (!active) return;
+      const touch = e.changedTouches[0];
+      e.preventDefault();
+      e.stopPropagation();
+      finishDraw(touch?.clientX ?? 0, touch?.clientY ?? 0);
+    };
+
+    const onFrameTouchStart = (pageNum: number) => (e: globalThis.TouchEvent) => {
+      if (!highlighterModeRef.current || e.touches.length !== 1) return;
+      const pageEl = getPageFrameEl(pageNum);
+      if (!pageEl) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setIsAaOpen(false);
+      if (!drawStateRef.current) {
+        const rect = pageEl.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const touch = e.touches[0];
+        const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
+        const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
+        const next = {
+          pageNumber: pageNum,
+          startX: nx,
+          startY: ny,
+          currX: nx,
+          currY: ny,
+          pointerId: -1,
+        };
+        drawStateRef.current = next;
+        setDrawState(next);
+      }
+    };
+
+    const leftStart = onFrameTouchStart(currentPage);
+    const rightStart = onFrameTouchStart(currentPage + 1);
+    pageFrameRef.current?.addEventListener('touchstart', leftStart, {capture: true, passive: false});
+    secondPageFrameRef.current?.addEventListener('touchstart', rightStart, {capture: true, passive: false});
+    window.addEventListener('touchmove', handleTouchMove, {capture: true, passive: false});
+    window.addEventListener('touchend', handleTouchEnd, {capture: true, passive: false});
+    window.addEventListener('touchcancel', handleTouchEnd, {capture: true, passive: false});
+    return () => {
+      pageFrameRef.current?.removeEventListener('touchstart', leftStart, {capture: true});
+      secondPageFrameRef.current?.removeEventListener('touchstart', rightStart, {capture: true});
+      window.removeEventListener('touchmove', handleTouchMove, {capture: true});
+      window.removeEventListener('touchend', handleTouchEnd, {capture: true});
+      window.removeEventListener('touchcancel', handleTouchEnd, {capture: true});
+    };
+  }, [currentPage, finishDraw, getPageFrameEl, highlighterMode, layoutSettings.flowMode, showRightSpreadPage]);
 
   const startDrawOnPage = useCallback(
     (pageNumber: number, e: ReactPointerEvent<HTMLDivElement>) => {
       if (!highlighterModeRef.current) return;
+      if (e.pointerType === 'touch') return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
       const pageEl = getPageFrameEl(pageNumber);
       if (!pageEl) return;
+      setIsAaOpen(false);
       e.preventDefault();
       e.stopPropagation();
       const rect = pageEl.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
       const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
       const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      try {
-        e.currentTarget.setPointerCapture(e.pointerId);
-      } catch {}
       const next = {
         pageNumber,
         startX: nx,
@@ -1222,16 +1308,17 @@ export function ReaderView({
                   ? 'Fosforlu Kalem Modunu Kapat'
                   : 'Fosforlu Kalem (Seçilen metni tek hamlede çiz)'
               }
-              className={`relative inline-flex items-center justify-center min-h-[34px] w-[34px] rounded-lg border transition-colors cursor-pointer ${
+              className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
                 highlighterMode
                   ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
                   : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
               }`}
             >
-              <Highlighter className="w-3.5 h-3.5" />
+              <Highlighter className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Kalem</span>
               <span
                 aria-hidden="true"
-                className="w-2 h-2 rounded-full absolute bottom-1 right-1 ring-1 ring-black/20"
+                className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
                 style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
               />
             </button>
@@ -1629,6 +1716,30 @@ export function ReaderView({
         />
       )}
 
+      {/* Floating Quick Highlighter Trigger (always 1-tap accessible even in iPad Full-Screen mode) */}
+      {!docError && !isLoadingDoc && !highlighterMode && !activeDrawer && !noteModal && !dictionaryWord && !palette && (
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            setHighlighterMode(true);
+            clearSelectionAndPalette();
+            setIsAaOpen(false);
+          }}
+          aria-label="Fosforlu kalemi aç"
+          title="Fosforlu Kalem Modunu Aç"
+          className="fixed bottom-4 right-4 z-[54] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-elevated)]/92 backdrop-blur-md border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] shadow-lg hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
+        >
+          <Highlighter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+          <span>Kalem</span>
+          <span
+            aria-hidden="true"
+            className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
+            style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
+          />
+        </button>
+      )}
+
       {/* Floating Highlighter Pen Quick Bar */}
       {!docError && !isLoadingDoc && (
         <HighlighterPenBar
@@ -1643,8 +1754,8 @@ export function ReaderView({
         />
       )}
 
-      {/* Physical z-50 Edge Tap Strips above textLayer (paginated mode only) */}
-      {!docError && !isLoadingDoc && layoutSettings.flowMode === 'paginated' && (
+      {/* Physical z-50 Edge Tap Strips above textLayer (hidden in Pen Mode so line edges stay drawable) */}
+      {!docError && !isLoadingDoc && layoutSettings.flowMode === 'paginated' && !highlighterMode && (
         <ReaderEdgeControls
           showChrome={showChrome}
           canGoPrev={currentPage > 1}

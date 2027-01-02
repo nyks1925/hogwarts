@@ -560,6 +560,17 @@ input[type="range"].reader-scrubber::-moz-range-thumb {
   fill-opacity: 0.36 !important;
 }
 
+/* Prevent iPad/Safari touch scroll & callouts from canceling EPUB Pen Mode strokes */
+[data-epub-highlighter="on"],
+[data-epub-highlighter="on"] .epub-container,
+[data-epub-highlighter="on"] .epub-view,
+[data-epub-highlighter="on"] iframe {
+  touch-action: none !important;
+  -webkit-user-select: none !important;
+  user-select: none !important;
+  -webkit-touch-callout: none !important;
+}
+
 .no-scrollbar {
   -ms-overflow-style: none;
   scrollbar-width: none;
