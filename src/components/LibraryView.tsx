@@ -18,7 +18,7 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import {getAllHighlights} from '../lib/db';
+import {getAllStoredHighlights} from '../lib/annotationStore';
 import {calculateProgressPercent, formatFileSize} from '../lib/pdf';
 import {getHouseDefinition, getWizardRank} from '../lib/wizardProfile';
 import type {BookFilter, BookMeta, HogwartsHouseId, ThemeMode} from '../types';
@@ -363,21 +363,20 @@ export function LibraryView({
       }
 
       if (spell === 'revelio') {
-        void (async () => {
-          try {
-            const allHighlights = await getAllHighlights();
-            if (allHighlights.length > 0) {
-              const randomHl = allHighlights[Math.floor(Math.random() * allHighlights.length)];
-              const matchedBook = books.find((b) => b.id === randomHl.bookId);
-              const pageSuffix = randomHl.page ? ` · Sayfa ${randomHl.page}` : '';
-              setRevelioNote({
-                quote: randomHl.text,
-                sourceLabel: `${matchedBook?.title ?? 'Kayıtlı Eser'}${pageSuffix}`,
-                isWisdomFallback: false,
-              });
-              return;
-            }
-          } catch {}
+        try {
+          const allHighlights = getAllStoredHighlights();
+          if (allHighlights.length > 0) {
+            const randomHl = allHighlights[Math.floor(Math.random() * allHighlights.length)];
+            const matchedBook = books.find((b) => b.id === randomHl.bookId);
+            const pageSuffix = randomHl.page ? ` · Sayfa ${randomHl.page}` : '';
+            setRevelioNote({
+              quote: randomHl.text,
+              sourceLabel: `${matchedBook?.title ?? 'Kayıtlı Eser'}${pageSuffix}`,
+              isWisdomFallback: false,
+            });
+            return;
+          }
+        } catch {}
 
           const fallback =
             WIZARD_WISDOM_QUOTES[Math.floor(Math.random() * WIZARD_WISDOM_QUOTES.length)];
@@ -386,7 +385,6 @@ export function LibraryView({
             sourceLabel: fallback.author,
             isWisdomFallback: true,
           });
-        })();
       }
     },
     [books, handleFelixFelicisPick, showSpellNotice],

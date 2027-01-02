@@ -1,183 +1,20 @@
-import type {BookHighlight, BrushToolMode, HighlightColor, HighlightRect} from '../types';
+import {
+  generateAnnotationId,
+  getHighlightSwatch,
+} from './annotationStore';
+import type {BrushToolMode, HighlightColor, HighlightRect} from '../types';
 
-export interface HighlightColorMeta {
-  id: HighlightColor;
-  label: string;
-  swatch: string;
-  border: string;
-  rgbaLight: string;
-  rgbaDark: string;
-}
-
-export const HIGHLIGHT_COLORS: HighlightColorMeta[] = [
-  {
-    id: 'yellow',
-    label: 'Sarı',
-    swatch: '#FDE047',
-    border: 'rgba(180, 130, 10, 0.45)',
-    rgbaLight: 'rgba(253, 224, 71, 0.45)',
-    rgbaDark: 'rgba(250, 204, 21, 0.42)',
-  },
-  {
-    id: 'green',
-    label: 'Yeşil',
-    swatch: '#86EFAC',
-    border: 'rgba(22, 130, 64, 0.42)',
-    rgbaLight: 'rgba(134, 239, 172, 0.45)',
-    rgbaDark: 'rgba(74, 222, 128, 0.40)',
-  },
-  {
-    id: 'blue',
-    label: 'Mavi',
-    swatch: '#93C5FD',
-    border: 'rgba(37, 99, 235, 0.42)',
-    rgbaLight: 'rgba(147, 197, 253, 0.45)',
-    rgbaDark: 'rgba(96, 165, 250, 0.42)',
-  },
-  {
-    id: 'pink',
-    label: 'Pembe',
-    swatch: '#F9A8D4',
-    border: 'rgba(180, 48, 114, 0.42)',
-    rgbaLight: 'rgba(249, 168, 212, 0.45)',
-    rgbaDark: 'rgba(244, 114, 182, 0.42)',
-  },
-  {
-    id: 'purple',
-    label: 'Lavanta',
-    swatch: '#D8B4FE',
-    border: 'rgba(126, 34, 206, 0.4)',
-    rgbaLight: 'rgba(216, 180, 254, 0.45)',
-    rgbaDark: 'rgba(192, 132, 252, 0.42)',
-  },
-  {
-    id: 'orange',
-    label: 'Turuncu',
-    swatch: '#FDBA74',
-    border: 'rgba(194, 65, 12, 0.42)',
-    rgbaLight: 'rgba(253, 186, 116, 0.45)',
-    rgbaDark: 'rgba(251, 146, 60, 0.42)',
-  },
-  {
-    id: 'teal',
-    label: 'Turkuaz',
-    swatch: '#5EEAD4',
-    border: 'rgba(15, 118, 110, 0.42)',
-    rgbaLight: 'rgba(94, 234, 212, 0.45)',
-    rgbaDark: 'rgba(45, 212, 191, 0.40)',
-  },
-  {
-    id: 'coral',
-    label: 'Mercan',
-    swatch: '#FCA5A5',
-    border: 'rgba(185, 28, 28, 0.42)',
-    rgbaLight: 'rgba(252, 165, 165, 0.45)',
-    rgbaDark: 'rgba(248, 113, 113, 0.42)',
-  },
-];
-
-export const QUICK_BRUSH_COLORS: HighlightColorMeta[] = HIGHLIGHT_COLORS.slice(0, 4);
-
-const HIGHLIGHT_PREF_KEY = 'sayfa_active_highlight_color_v1';
-const HIGHLIGHT_TOOL_KEY = 'sayfa_active_brush_tool_v1';
-const BOOK_HIGHLIGHTS_PREFIX = 'sayfa_book_highlights_v1_';
-
-export function getBookHighlightsStorageKey(bookId: string): string {
-  return `${BOOK_HIGHLIGHTS_PREFIX}${bookId}`;
-}
-
-export function loadHighlightsFromLocalStorage(bookId: string): BookHighlight[] {
-  if (typeof window === 'undefined' || !bookId) return [];
-  try {
-    const raw = window.localStorage.getItem(getBookHighlightsStorageKey(bookId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed)) return [];
-    return parsed.filter(
-      (item): item is BookHighlight =>
-        Boolean(item) &&
-        typeof item.id === 'string' &&
-        typeof item.bookId === 'string' &&
-        typeof item.text === 'string' &&
-        typeof item.color === 'string' &&
-        Array.isArray(item.rects),
-    );
-  } catch {
-    return [];
-  }
-}
-
-export function saveHighlightsToLocalStorage(bookId: string, highlights: BookHighlight[]): void {
-  if (typeof window === 'undefined' || !bookId) return;
-  try {
-    window.localStorage.setItem(getBookHighlightsStorageKey(bookId), JSON.stringify(highlights));
-  } catch {}
-}
-
-export function removeHighlightsFromLocalStorage(bookId: string): void {
-  if (typeof window === 'undefined' || !bookId) return;
-  try {
-    window.localStorage.removeItem(getBookHighlightsStorageKey(bookId));
-  } catch {}
-}
-
-export function mergeHighlightsById(
-  primary: BookHighlight[],
-  secondary: BookHighlight[],
-): BookHighlight[] {
-  const map = new Map<string, BookHighlight>();
-  for (const h of secondary) map.set(h.id, h);
-  for (const h of primary) map.set(h.id, h);
-  return Array.from(map.values()).sort((a, b) => {
-    if (a.page !== undefined && b.page !== undefined && a.page !== b.page) {
-      return a.page - b.page;
-    }
-    return a.createdAt - b.createdAt;
-  });
-}
-
-export function getStoredHighlightColor(): HighlightColor {
-  try {
-    const raw = window.localStorage.getItem(HIGHLIGHT_PREF_KEY);
-    if (HIGHLIGHT_COLORS.some((c) => c.id === raw)) {
-      return raw as HighlightColor;
-    }
-  } catch {}
-  return 'yellow';
-}
-
-export function saveStoredHighlightColor(color: HighlightColor): void {
-  try {
-    window.localStorage.setItem(HIGHLIGHT_PREF_KEY, color);
-  } catch {}
-}
-
-export function getStoredBrushTool(): BrushToolMode {
-  try {
-    const raw = window.localStorage.getItem(HIGHLIGHT_TOOL_KEY);
-    if (raw === 'brush' || raw === 'eraser') return raw;
-  } catch {}
-  return 'brush';
-}
-
-export function saveStoredBrushTool(tool: BrushToolMode): void {
-  try {
-    window.localStorage.setItem(HIGHLIGHT_TOOL_KEY, tool);
-  } catch {}
-}
-
-export function getHighlightColorLabel(color: HighlightColor): string {
-  return HIGHLIGHT_COLORS.find((c) => c.id === color)?.label ?? color;
-}
-
-export function getHighlightSwatch(color: HighlightColor): string {
-  return HIGHLIGHT_COLORS.find((c) => c.id === color)?.swatch ?? '#FDE047';
-}
-
-export function getHighlightRgba(color: HighlightColor, isDark: boolean): string {
-  const meta = HIGHLIGHT_COLORS.find((c) => c.id === color) ?? HIGHLIGHT_COLORS[0];
-  return isDark ? meta.rgbaDark : meta.rgbaLight;
-}
+export {
+  generateAnnotationId as generateHighlightId,
+  getHighlightColorLabel,
+  getHighlightRgba,
+  getHighlightSwatch,
+  getStoredBrushTool,
+  getStoredHighlightColor,
+  HIGHLIGHT_COLORS,
+  saveStoredBrushTool,
+  saveStoredHighlightColor,
+} from './annotationStore';
 
 export function getHighlighterCursorCss(
   tool: BrushToolMode,
@@ -225,7 +62,6 @@ export function extractNormalizedRects(
 
   if (rawRects.length === 0) return [];
 
-  // Sort top-to-bottom, left-to-right
   rawRects.sort((a, b) => {
     const midA = a.y + a.h / 2;
     const midB = b.y + b.h / 2;
@@ -235,7 +71,6 @@ export function extractNormalizedRects(
     return a.y - b.y;
   });
 
-  // Merge adjacent/overlapping fragments on the same visual line
   const merged: HighlightRect[] = [];
   for (const current of rawRects) {
     const prev = merged[merged.length - 1];
@@ -263,9 +98,4 @@ export function extractNormalizedRects(
   return merged;
 }
 
-export function generateHighlightId(): string {
-  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
-    return crypto.randomUUID();
-  }
-  return `hl_${Date.now()}_${Math.random().toString(36).slice(2, 9)}`;
-}
+export {generateAnnotationId};

@@ -1,55 +1,46 @@
 import {useCallback, useEffect, useMemo, useRef, useState} from 'react';
-import type {CSSProperties, FormEvent, MouseEvent, PointerEvent as ReactPointerEvent, TouchEvent} from 'react';
+import type {CSSProperties, FormEvent, MouseEvent, TouchEvent} from 'react';
 import {
   AlertCircle,
   ArrowLeft,
   Bookmark,
   ChevronLeft,
   ChevronRight,
-  Eraser,
   Eye,
   EyeOff,
-  Highlighter,
   Loader2,
   Maximize2,
   Menu,
   Minus,
   Moon,
+  PenLine,
   Plus,
   RotateCcw,
   Ruler,
   Sun,
-  SunMedium,
   Trash2,
   X,
 } from 'lucide-react';
 import {
-  deleteBookmark,
-  deleteHighlight,
-  getBookBookmarks,
-  getBookFile,
-  getHighlightsByBook,
-  saveBookmark,
-  saveHighlight,
-  sortHighlights,
-  updateHighlightColor,
-} from '../lib/db';
-import {
-  extractNormalizedRects,
-  generateHighlightId,
-  getHighlightColorLabel,
-  getHighlighterCursorCss,
-  getHighlightSwatch,
-  getStoredBrushTool,
+  generateAnnotationId,
+  getDrawingStrokeSwatch,
   getStoredHighlightColor,
   HIGHLIGHT_COLORS,
-  loadHighlightsFromLocalStorage,
-  mergeHighlightsById,
-  QUICK_BRUSH_COLORS,
-  saveHighlightsToLocalStorage,
-  saveStoredBrushTool,
+  isDrawingInkColor,
+  isHighlightColor,
+  loadBookAnnotations,
+  saveBookDrawingsForLocation,
+  saveBookHighlights,
   saveStoredHighlightColor,
-} from '../lib/highlights';
+  sortAnnotationsChronological,
+} from '../lib/annotationStore';
+import {
+  deleteBookmark,
+  getBookBookmarks,
+  getBookFile,
+  saveBookmark,
+} from '../lib/db';
+import {extractNormalizedRects} from '../lib/highlights';
 import {
   calculateProgressPercent,
   getPdfJs,
@@ -57,7 +48,6 @@ import {
   type PdfRenderTask,
   type PdfTextLayerTask,
 } from '../lib/pdf';
-import {resolvePdfWordAtPoint, sampleLinePoints} from '../lib/pdfWordBrush';
 import {
   getStoredReaderLayout,
   resolveEffectiveColumnMode,
@@ -68,13 +58,20 @@ import type {
   BookBookmark,
   BookHighlight,
   BookMeta,
-  BrushToolMode,
+  DrawingInkColor,
+  DrawingPenType,
+  DrawingStroke,
+  DrawingStrokeColor,
+  DrawingStrokeWidth,
+  DrawingToolMode,
   HighlightColor,
   HighlightRect,
   ThemeMode,
 } from '../types';
-import {HighlighterPenBar} from './HighlighterPenBar';
+import {FreehandSketchLayer} from './FreehandSketchLayer';
+import {FreehandToolbar} from './FreehandToolbar';
 import {PdfContinuousView} from './PdfContinuousView';
+import {QuotesNotesTab} from './QuotesNotesTab';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
 import {ReaderLayoutControls} from './ReaderLayoutControls';
 import {ReaderMarginOrnaments} from './ReaderMarginOrnaments';
@@ -192,51 +189,38 @@ export function ReaderView({
     setLayoutSettings((prev) => ({...prev, ...patch}));
   }, []);
 
-  // Highlights, Bookmarks & Drawer
+  // Highlights, Freehand Drawings, Bookmarks & Drawer
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
+  const [drawingsByLocation, setDrawingsByLocation] = useState<Record<string, DrawingStroke[]>>({});
   const [bookmarks, setBookmarks] = useState<BookBookmark[]>([]);
-  const [highlighterMode, setHighlighterMode] = useState(false);
-  const [brushTool, setBrushTool] = useState<BrushToolMode>(getStoredBrushTool);
   const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>(
     getStoredHighlightColor,
   );
-  const [highlightToast, setHighlightToast] = useState<string | null>(null);
-  const [undoHighlightIds, setUndoHighlightIds] = useState<string[]>([]);
-  const [drawState, setDrawState] = useState<{
-    pageNumber: number;
-    startX: number;
-    startY: number;
-    currX: number;
-    currY: number;
-    pointerId: number;
-  } | null>(null);
-  const drawStateRef = useRef<{
-    pageNumber: number;
-    startX: number;
-    startY: number;
-    currX: number;
-    currY: number;
-    pointerId: number;
-  } | null>(null);
-  const brushDragRef = useRef<{
-    pageNumber: number;
-    pointerId: number;
-    strokeId: string;
-    startClientX: number;
-    startClientY: number;
-    lastClientX: number;
-    lastClientY: number;
-    moved: boolean;
-    paintedKeys: Set<string>;
-    paintedAny: boolean;
-    erasedAny: boolean;
-  } | null>(null);
-  const [activeBrushTick, setActiveBrushTick] = useState(0);
-  const highlightToastTimerRef = useRef<number | null>(null);
-  const highlighterModeRef = useRef(false);
-  const brushToolRef = useRef<BrushToolMode>(brushTool);
-  const activeHighlightColorRef = useRef<HighlightColor>(activeHighlightColor);
+  // Unified Freehand & Highlighter Drawing Mode State
+  const [drawingMode, setDrawingMode] = useState(false);
+  const [drawingPenType, setDrawingPenType] = useState<DrawingPenType>('pencil');
+  const [drawingColor, setDrawingColor] = useState<DrawingInkColor>('ink');
+  const [drawingWidth, setDrawingWidth] = useState<DrawingStrokeWidth>(2);
+  const [drawingToolMode, setDrawingToolMode] = useState<DrawingToolMode>('draw');
+
+  const activeDrawingColor: DrawingStrokeColor =
+    drawingPenType === 'marker' ? activeHighlightColor : drawingColor;
+  const handleSelectDrawingColor = useCallback(
+    (nextColor: DrawingStrokeColor) => {
+      if (drawingPenType === 'marker') {
+        if (isHighlightColor(nextColor)) {
+          setActiveHighlightColor(nextColor);
+        }
+      } else if (isDrawingInkColor(nextColor)) {
+        setDrawingColor(nextColor);
+      }
+    },
+    [drawingPenType],
+  );
+
+  const drawingModeRef = useRef(false);
   const highlightsRef = useRef<BookHighlight[]>([]);
+  const drawingsByLocationRef = useRef<Record<string, DrawingStroke[]>>({});
   const highlightsLoadedRef = useRef(false);
   const [activeDrawer, setActiveDrawer] = useState<'highlights' | 'bookmarks' | null>(
     initialDrawerOpen ? 'highlights' : null,
@@ -245,48 +229,29 @@ export function ReaderView({
   const [pulsedHighlightId, setPulsedHighlightId] = useState<string | null>(null);
 
   useEffect(() => {
-    highlighterModeRef.current = highlighterMode;
-    if (highlighterMode) {
-      brushToolRef.current = 'brush';
-      setBrushTool('brush');
-    } else {
-      drawStateRef.current = null;
-      brushDragRef.current = null;
-      setDrawState(null);
-      setActiveBrushTick(0);
+    drawingModeRef.current = drawingMode;
+    if (drawingMode) {
+      setDrawingToolMode('draw');
+      setPalette(null);
+      const sel = window.getSelection();
+      if (sel && !sel.isCollapsed) sel.removeAllRanges();
     }
-  }, [highlighterMode]);
+  }, [drawingMode]);
 
   useEffect(() => {
-    brushToolRef.current = brushTool;
-    saveStoredBrushTool(brushTool);
-  }, [brushTool]);
-
-  useEffect(() => {
-    activeHighlightColorRef.current = activeHighlightColor;
     saveStoredHighlightColor(activeHighlightColor);
   }, [activeHighlightColor]);
 
   useEffect(() => {
     highlightsRef.current = highlights;
     if (highlightsLoadedRef.current) {
-      saveHighlightsToLocalStorage(book.id, highlights);
+      saveBookHighlights(book.id, highlights);
     }
   }, [book.id, highlights]);
 
   useEffect(() => {
-    return () => {
-      if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
-    };
-  }, []);
-
-  const showHighlightToast = useCallback((color: HighlightColor | 'erased') => {
-    setHighlightToast(
-      color === 'erased' ? 'Boya silindi' : `${getHighlightColorLabel(color)} ile boyandı`,
-    );
-    if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
-    highlightToastTimerRef.current = window.setTimeout(() => setHighlightToast(null), 1500);
-  }, []);
+    drawingsByLocationRef.current = drawingsByLocation;
+  }, [drawingsByLocation]);
 
   // Note modal & dictionary
   const [noteModal, setNoteModal] = useState<{text: string; rects: HighlightRect[]} | null>(null);
@@ -303,23 +268,14 @@ export function ReaderView({
     highlightsLoadedRef.current = false;
     async function loadData() {
       try {
-        const [storedDbHls, storedBms] = await Promise.all([
-          getHighlightsByBook(book.id),
-          getBookBookmarks(book.id),
-        ]);
+        const storedBms = await getBookBookmarks(book.id).catch(() => []);
         if (active) {
-          const localHls = loadHighlightsFromLocalStorage(book.id);
-          const merged = mergeHighlightsById(localHls, storedDbHls);
-          saveHighlightsToLocalStorage(book.id, merged);
-          const dbIds = new Set(storedDbHls.map((h) => h.id));
-          for (const h of merged) {
-            if (!dbIds.has(h.id)) {
-              void saveHighlight(h).catch(() => {});
-            }
-          }
+          const ann = loadBookAnnotations(book.id);
           highlightsLoadedRef.current = true;
-          highlightsRef.current = merged;
-          setHighlights(merged);
+          highlightsRef.current = ann.highlights;
+          drawingsByLocationRef.current = ann.drawings;
+          setHighlights(ann.highlights);
+          setDrawingsByLocation(ann.drawings);
           setBookmarks(storedBms);
         }
       } catch {}
@@ -618,8 +574,7 @@ export function ReaderView({
       const normalizedRects = extractNormalizedRects(range, pageRect);
       if (normalizedRects.length === 0) return;
 
-      // Direct swipe overlay handles Fosforlu Kalem Modu cleanly without selection handles
-      if (highlighterModeRef.current) {
+      if (drawingModeRef.current) {
         return;
       }
 
@@ -635,14 +590,14 @@ export function ReaderView({
     };
 
     const handleSelectionChange = () => {
-      if (highlighterModeRef.current) return;
+      if (drawingModeRef.current) return;
       if (selectionTimerRef.current) window.clearTimeout(selectionTimerRef.current);
       selectionTimerRef.current = window.setTimeout(inspectSelection, 140);
     };
 
     document.addEventListener('selectionchange', handleSelectionChange);
     return () => document.removeEventListener('selectionchange', handleSelectionChange);
-  }, [book.id, computePalettePosition, currentPage, showHighlightToast]);
+  }, [book.id, computePalettePosition, currentPage]);
 
   // Unified page turn controller
   const goToPage = useCallback(
@@ -701,6 +656,7 @@ export function ReaderView({
         else if (isAaOpen) setIsAaOpen(false);
         else if (activeDrawer) setActiveDrawer(null);
         else if (isJumpingPage) setIsJumpingPage(false);
+        else if (drawingMode) setDrawingMode(false);
         else onClose();
         return;
       }
@@ -709,7 +665,14 @@ export function ReaderView({
 
       if (event.key === 'h' || event.key === 'H') {
         event.preventDefault();
-        setHighlighterMode((v) => !v);
+        setDrawingMode((prev) => {
+          if (!prev) {
+            setDrawingPenType('marker');
+            setDrawingToolMode('draw');
+            return true;
+          }
+          return false;
+        });
         setPalette(null);
         return;
       }
@@ -737,6 +700,7 @@ export function ReaderView({
     activeDrawer,
     clearSelectionAndPalette,
     dictionaryWord,
+    drawingMode,
     goNextPage,
     goPrevPage,
     isAaOpen,
@@ -747,9 +711,9 @@ export function ReaderView({
     palette,
   ]);
 
-  // Touch swipe navigation (> 50px horizontal swipe when not selecting text or highlighting)
+  // Touch swipe navigation (> 50px horizontal swipe when not selecting text or drawing)
   const handleTouchStart = (event: TouchEvent<HTMLDivElement>) => {
-    if (highlighterModeRef.current || zoom > 1.05 || event.touches.length !== 1) {
+    if (drawingModeRef.current || zoom > 1.05 || event.touches.length !== 1) {
       touchStartRef.current = null;
       return;
     }
@@ -789,7 +753,7 @@ export function ReaderView({
 
   // Middle click: highlight hit-test first, then Focus Mode toggle (edges are handled by z-50 ReaderEdgeControls)
   const handleViewportClick = (event: MouseEvent<HTMLDivElement>) => {
-    if (docError || isLoadingDoc || activeDrawer) return;
+    if (docError || isLoadingDoc || activeDrawer || drawingModeRef.current) return;
 
     const target = event.target as Node | null;
     if (paletteRef.current && target && paletteRef.current.contains(target)) {
@@ -876,647 +840,112 @@ export function ReaderView({
   };
 
   const handleSelectHighlightColor = useCallback(
-    async (color: HighlightColor, noteText?: string) => {
-      if (!palette) return;
-      if (palette.mode === 'create' && palette.text && palette.rects) {
+    (
+      color: HighlightColor,
+      noteText?: string,
+      overrideTarget?: {text: string; rects: HighlightRect[]},
+    ) => {
+      const targetText = overrideTarget?.text ?? (palette?.mode === 'create' ? palette.text : undefined);
+      const targetRects = overrideTarget?.rects ?? (palette?.mode === 'create' ? palette.rects : undefined);
+      if (targetText && targetRects) {
         const hl: BookHighlight = {
-          id: generateHighlightId(),
+          id: generateAnnotationId('hl'),
           bookId: book.id,
           page: currentPage,
-          text: palette.text,
+          sectionLabel: `Sayfa ${currentPage}`,
+          text: targetText,
           color,
-          rects: palette.rects,
+          rects: targetRects,
           note: noteText,
           createdAt: Date.now(),
         };
-        setHighlights((prev) => sortHighlights([...prev, hl]));
-        setUndoHighlightIds((prev) => [...prev, hl.id]);
+        setHighlights((prev) => sortAnnotationsChronological([...prev, hl]));
         setActiveHighlightColor(color);
         clearSelectionAndPalette();
         setNoteModal(null);
         setNoteInput('');
-        showHighlightToast(color);
-        await saveHighlight(hl).catch(() => {});
-      } else if (palette.mode === 'edit' && palette.highlightId) {
+      } else if (palette?.mode === 'edit' && palette.highlightId) {
         const id = palette.highlightId;
         setHighlights((prev) => prev.map((h) => (h.id === id ? {...h, color} : h)));
         setActiveHighlightColor(color);
         setPalette(null);
-        await updateHighlightColor(id, color).catch(() => {});
       }
     },
-    [book.id, clearSelectionAndPalette, currentPage, palette, showHighlightToast],
+    [book.id, clearSelectionAndPalette, currentPage, palette],
   );
 
+  const handleUpdateHighlightNote = useCallback((id: string, note: string | undefined) => {
+    setHighlights((prev) => prev.map((h) => (h.id === id ? {...h, note} : h)));
+  }, []);
+
   const handleDeleteHighlight = useCallback(
-    async (id: string) => {
+    (id: string) => {
       setHighlights((prev) => prev.filter((h) => h.id !== id));
-      setUndoHighlightIds((prev) => prev.filter((x) => x !== id));
       if (palette?.mode === 'edit' && palette.highlightId === id) {
         setPalette(null);
       }
-      await deleteHighlight(id).catch(() => {});
     },
     [palette],
   );
 
-  const handleUndoLastHighlight = useCallback(() => {
-    if (undoHighlightIds.length === 0) return;
-    const latestId = undoHighlightIds[undoHighlightIds.length - 1];
-    const latestItem = highlightsRef.current.find((h) => h.id === latestId);
-    if (latestItem?.strokeId) {
-      const batchIds = new Set(
-        highlightsRef.current
-          .filter((h) => h.strokeId === latestItem.strokeId)
-          .map((h) => h.id),
-      );
-      setHighlights((prev) => prev.filter((h) => !batchIds.has(h.id)));
-      setUndoHighlightIds((prev) => prev.filter((x) => !batchIds.has(x)));
-      batchIds.forEach((id) => {
-        void deleteHighlight(id).catch(() => {});
-      });
-      return;
+  // Freehand Page Sketch Handlers (persisted per PDF page in localStorage)
+  const handleAddPdfDrawingStroke = useCallback(
+    (pageNumber: number, stroke: DrawingStroke) => {
+      const locKey = `pdf_page_${pageNumber}`;
+      const existing = drawingsByLocationRef.current[locKey] ?? [];
+      const nextList = [...existing, stroke];
+      const nextMap = {...drawingsByLocationRef.current, [locKey]: nextList};
+      drawingsByLocationRef.current = nextMap;
+      setDrawingsByLocation(nextMap);
+      saveBookDrawingsForLocation(book.id, locKey, nextList);
+    },
+    [book.id],
+  );
+
+  const handleRemovePdfDrawingStrokes = useCallback(
+    (pageNumber: number, ids: string[]) => {
+      if (ids.length === 0) return;
+      const locKey = `pdf_page_${pageNumber}`;
+      const idSet = new Set(ids);
+      const existing = drawingsByLocationRef.current[locKey] ?? [];
+      const nextList = existing.filter((s) => !idSet.has(s.id));
+      const nextMap = {...drawingsByLocationRef.current};
+      if (nextList.length === 0) {
+        delete nextMap[locKey];
+      } else {
+        nextMap[locKey] = nextList;
+      }
+      drawingsByLocationRef.current = nextMap;
+      setDrawingsByLocation(nextMap);
+      saveBookDrawingsForLocation(book.id, locKey, nextList);
+    },
+    [book.id],
+  );
+
+  const handleUndoPdfDrawingStroke = useCallback(() => {
+    const locKey = `pdf_page_${currentPage}`;
+    const existing = drawingsByLocationRef.current[locKey] ?? [];
+    if (existing.length === 0) return;
+    const nextList = existing.slice(0, -1);
+    const nextMap = {...drawingsByLocationRef.current};
+    if (nextList.length === 0) {
+      delete nextMap[locKey];
+    } else {
+      nextMap[locKey] = nextList;
     }
-    void handleDeleteHighlight(latestId);
-  }, [handleDeleteHighlight, undoHighlightIds]);
+    drawingsByLocationRef.current = nextMap;
+    setDrawingsByLocation(nextMap);
+    saveBookDrawingsForLocation(book.id, locKey, nextList);
+  }, [book.id, currentPage]);
 
-  const getPageFrameEl = useCallback(
-    (pageNumber: number) =>
-      pageNumber === currentPage + 1 ? secondPageFrameRef.current : pageFrameRef.current,
-    [currentPage],
-  );
-
-  const getPageTextLayerEl = useCallback(
-    (pageNumber: number) =>
-      pageNumber === currentPage + 1 ? secondTextLayerRef.current : textLayerRef.current,
-    [currentPage],
-  );
-
-  const eraseHighlightAtClientPoint = useCallback(
-    (pageNumber: number, clientX: number, clientY: number): boolean => {
-      const pageEl = getPageFrameEl(pageNumber);
-      if (!pageEl) return false;
-      const pageRect = pageEl.getBoundingClientRect();
-      if (pageRect.width <= 0 || pageRect.height <= 0) return false;
-      const relX = (clientX - pageRect.left) / pageRect.width;
-      const relY = (clientY - pageRect.top) / pageRect.height;
-
-      const hits = highlightsRef.current.filter(
-        (hl) =>
-          hl.page === pageNumber &&
-          hl.rects.some(
-            (r) =>
-              relX >= r.x - 0.008 &&
-              relX <= r.x + r.w + 0.008 &&
-              relY >= r.y - 0.008 &&
-              relY <= r.y + r.h + 0.008,
-          ),
-      );
-      if (hits.length === 0) return false;
-      const hitIds = new Set(hits.map((h) => h.id));
-      setHighlights((prev) => prev.filter((h) => !hitIds.has(h.id)));
-      setUndoHighlightIds((prev) => prev.filter((id) => !hitIds.has(id)));
-      if (palette?.mode === 'edit' && palette.highlightId && hitIds.has(palette.highlightId)) {
-        setPalette(null);
-      }
-      hits.forEach((h) => {
-        void deleteHighlight(h.id).catch(() => {});
-      });
-      return true;
-    },
-    [getPageFrameEl, palette],
-  );
-
-  const paintPdfWordAtClientPoint = useCallback(
-    (
-      pageNumber: number,
-      clientX: number,
-      clientY: number,
-      strokeId: string,
-      paintedKeys: Set<string>,
-    ): {hasTextLayer: boolean; painted: boolean} => {
-      const pageEl = getPageFrameEl(pageNumber);
-      const textLayerEl = getPageTextLayerEl(pageNumber);
-      if (!pageEl) return {hasTextLayer: false, painted: false};
-      const pageRect = pageEl.getBoundingClientRect();
-      const res = resolvePdfWordAtPoint(textLayerEl, pageNumber, pageRect, clientX, clientY);
-      if (!res.hasTextLayer) return {hasTextLayer: false, painted: false};
-      if (!res.hit) return {hasTextLayer: true, painted: false};
-
-      if (paintedKeys.has(res.hit.key)) return {hasTextLayer: true, painted: false};
-      paintedKeys.add(res.hit.key);
-
-      const chosenColor = activeHighlightColorRef.current;
-      const cx = res.hit.rect.x + res.hit.rect.w / 2;
-      const cy = res.hit.rect.y + res.hit.rect.h / 2;
-      const existing = highlightsRef.current.find(
-        (hl) =>
-          hl.page === pageNumber &&
-          ((typeof hl.wordIndex === 'number' &&
-            hl.wordIndex === res.hit!.wordIndex &&
-            hl.text === res.hit!.text) ||
-            hl.rects.some(
-              (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
-            )),
-      );
-
-      if (existing) {
-        if (existing.color !== chosenColor) {
-          setHighlights((prev) =>
-            prev.map((h) => (h.id === existing.id ? {...h, color: chosenColor} : h)),
-          );
-          void updateHighlightColor(existing.id, chosenColor).catch(() => {});
-          return {hasTextLayer: true, painted: true};
-        }
-        return {hasTextLayer: true, painted: false};
-      }
-
-      const hl: BookHighlight = {
-        id: generateHighlightId(),
-        bookId: book.id,
-        page: pageNumber,
-        wordIndex: res.hit.wordIndex,
-        strokeId,
-        text: res.hit.text,
-        color: chosenColor,
-        rects: [res.hit.rect],
-        createdAt: Date.now(),
-      };
-      setHighlights((prev) => sortHighlights([...prev, hl]));
-      setUndoHighlightIds((prev) => [...prev, hl.id]);
-      setPalette(null);
-      void saveHighlight(hl).catch(() => {});
-      return {hasTextLayer: true, painted: true};
-    },
-    [book.id, getPageFrameEl, getPageTextLayerEl],
-  );
-
-  // Scanned-PDF fallback freehand strip highlight when a page has zero text spans
-  const finishScannedDraw = useCallback(
-    (clientX: number, clientY: number) => {
-      const active = drawStateRef.current;
-      if (!active) return;
-      drawStateRef.current = null;
-      setDrawState(null);
-
-      const pageEl = getPageFrameEl(active.pageNumber);
-      if (!pageEl) return;
-      const pageRect = pageEl.getBoundingClientRect();
-      if (pageRect.width <= 0 || pageRect.height <= 0) return;
-
-      const dxPx = Math.abs(active.currX - active.startX) * pageRect.width;
-      const dyPx = Math.abs(active.currY - active.startY) * pageRect.height;
-
-      const targetHighlights =
-        active.pageNumber === currentPage + 1 ? secondPageHighlights : currentPageHighlights;
-
-      if (dxPx < 4 && dyPx < 4) {
-        const hit = targetHighlights.find((hl) =>
-          hl.rects.some(
-            (r) =>
-              active.currX >= r.x - 0.008 &&
-              active.currX <= r.x + r.w + 0.008 &&
-              active.currY >= r.y - 0.008 &&
-              active.currY <= r.y + r.h + 0.008,
-          ),
-        );
-        if (hit) {
-          const anchorRect = new DOMRect(clientX - 2, clientY - 10, 4, 20);
-          const pos = computePalettePosition(anchorRect);
-          setPalette({
-            mode: 'edit',
-            x: pos.x,
-            y: pos.y,
-            placement: pos.placement,
-            highlightId: hit.id,
-            activeColor: hit.color,
-          });
-        } else if (palette) {
-          setPalette(null);
-        }
-        return;
-      }
-
-      const rawLeft = Math.min(active.startX, active.currX);
-      const rawRight = Math.max(active.startX, active.currX);
-      const rawTop = Math.min(active.startY, active.currY);
-      const rawBottom = Math.max(active.startY, active.currY);
-
-      const minStripH = 0.022;
-      const rawH = rawBottom - rawTop;
-      const top = rawH < minStripH ? Math.max(0, (rawTop + rawBottom) / 2 - minStripH / 2) : rawTop;
-      const height = rawH < minStripH ? minStripH : rawH;
-      const width = Math.max(0.02, rawRight - rawLeft);
-
-      const chosenColor = activeHighlightColorRef.current;
-      const hl: BookHighlight = {
-        id: generateHighlightId(),
-        bookId: book.id,
-        page: active.pageNumber,
-        strokeId: generateHighlightId(),
-        text: 'Çizili bölüm',
-        color: chosenColor,
-        rects: [{x: rawLeft, y: top, w: Math.min(1 - rawLeft, width), h: Math.min(1 - top, height)}],
-        createdAt: Date.now(),
-      };
-      setHighlights((prev) => sortHighlights([...prev, hl]));
-      setUndoHighlightIds((prev) => [...prev, hl.id]);
-      setPalette(null);
-      showHighlightToast(chosenColor);
-      void saveHighlight(hl).catch(() => {});
-    },
-    [
-      book.id,
-      computePalettePosition,
-      currentPage,
-      currentPageHighlights,
-      getPageFrameEl,
-      palette,
-      secondPageHighlights,
-      showHighlightToast,
-    ],
-  );
-
-  const beginStrokeOnPage = useCallback(
-    (pageNumber: number, clientX: number, clientY: number, pointerId: number) => {
-      const pageEl = getPageFrameEl(pageNumber);
-      if (!pageEl) return;
-      const pageRect = pageEl.getBoundingClientRect();
-      if (pageRect.width <= 0 || pageRect.height <= 0) return;
-
-      setIsAaOpen(false);
-      setPalette(null);
-
-      if (brushToolRef.current === 'eraser') {
-        const erasedAny = eraseHighlightAtClientPoint(pageNumber, clientX, clientY);
-        brushDragRef.current = {
-          pageNumber,
-          pointerId,
-          strokeId: generateHighlightId(),
-          startClientX: clientX,
-          startClientY: clientY,
-          lastClientX: clientX,
-          lastClientY: clientY,
-          moved: false,
-          paintedKeys: new Set(),
-          paintedAny: false,
-          erasedAny,
-        };
-        return;
-      }
-
-      const relX = (clientX - pageRect.left) / pageRect.width;
-      const relY = (clientY - pageRect.top) / pageRect.height;
-      const hitExisting = highlightsRef.current.some(
-        (hl) =>
-          hl.page === pageNumber &&
-          hl.rects.some(
-            (r) =>
-              relX >= r.x - 0.004 &&
-              relX <= r.x + r.w + 0.004 &&
-              relY >= r.y - 0.004 &&
-              relY <= r.y + r.h + 0.004,
-          ),
-      );
-
-      const strokeId = generateHighlightId();
-      const paintedKeys = new Set<string>();
-      const textLayerEl = getPageTextLayerEl(pageNumber);
-      const hasSpans = (textLayerEl?.querySelectorAll('span').length ?? 0) > 0;
-
-      if (!hasSpans) {
-        const nx = Math.max(0, Math.min(1, relX));
-        const ny = Math.max(0, Math.min(1, relY));
-        const next = {pageNumber, startX: nx, startY: ny, currX: nx, currY: ny, pointerId};
-        drawStateRef.current = next;
-        setDrawState(next);
-        return;
-      }
-
-      const res = hitExisting
-        ? {hasTextLayer: true, painted: false}
-        : paintPdfWordAtClientPoint(pageNumber, clientX, clientY, strokeId, paintedKeys);
-
-      brushDragRef.current = {
-        pageNumber,
-        pointerId,
-        strokeId,
-        startClientX: clientX,
-        startClientY: clientY,
-        lastClientX: clientX,
-        lastClientY: clientY,
-        moved: false,
-        paintedKeys,
-        paintedAny: res.painted,
-        erasedAny: false,
-      };
-    },
-    [eraseHighlightAtClientPoint, getPageFrameEl, getPageTextLayerEl, paintPdfWordAtClientPoint],
-  );
-
-  const moveBrushStroke = useCallback(
-    (clientX: number, clientY: number) => {
-      const brush = brushDragRef.current;
-      if (brush) {
-        if (
-          Math.abs(clientX - brush.startClientX) > 4 ||
-          Math.abs(clientY - brush.startClientY) > 4
-        ) {
-          brush.moved = true;
-        }
-        const pts = sampleLinePoints(brush.lastClientX, brush.lastClientY, clientX, clientY, 10);
-        brush.lastClientX = clientX;
-        brush.lastClientY = clientY;
-        if (brushToolRef.current === 'eraser') {
-          pts.forEach((pt) => {
-            if (eraseHighlightAtClientPoint(brush.pageNumber, pt.x, pt.y)) {
-              brush.erasedAny = true;
-            }
-          });
-        } else {
-          pts.forEach((pt) => {
-            const res = paintPdfWordAtClientPoint(
-              brush.pageNumber,
-              pt.x,
-              pt.y,
-              brush.strokeId,
-              brush.paintedKeys,
-            );
-            if (res.painted) brush.paintedAny = true;
-          });
-        }
-        return;
-      }
-
-      const active = drawStateRef.current;
-      if (!active) return;
-      const pageEl = getPageFrameEl(active.pageNumber);
-      if (!pageEl) return;
-      const rect = pageEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
-      const next = {...active, currX: nx, currY: ny};
-      drawStateRef.current = next;
-      setDrawState(next);
-    },
-    [eraseHighlightAtClientPoint, getPageFrameEl, paintPdfWordAtClientPoint],
-  );
-
-  const endBrushStroke = useCallback(
-    (clientX: number, clientY: number) => {
-      const brush = brushDragRef.current;
-      if (brush) {
-        brushDragRef.current = null;
-        if (brushToolRef.current === 'eraser') {
-          if (!brush.moved && eraseHighlightAtClientPoint(brush.pageNumber, clientX, clientY)) {
-            brush.erasedAny = true;
-          }
-          if (brush.erasedAny) showHighlightToast('erased');
-          return;
-        }
-
-        if (!brush.moved && !brush.paintedAny) {
-          const pageEl = getPageFrameEl(brush.pageNumber);
-          if (pageEl) {
-            const pageRect = pageEl.getBoundingClientRect();
-            const relX = (clientX - pageRect.left) / pageRect.width;
-            const relY = (clientY - pageRect.top) / pageRect.height;
-            const hit = highlightsRef.current.find(
-              (hl) =>
-                hl.page === brush.pageNumber &&
-                hl.rects.some(
-                  (r) =>
-                    relX >= r.x - 0.008 &&
-                    relX <= r.x + r.w + 0.008 &&
-                    relY >= r.y - 0.008 &&
-                    relY <= r.y + r.h + 0.008,
-                ),
-            );
-            if (hit) {
-              if (hit.color !== activeHighlightColorRef.current) {
-                const chosenColor = activeHighlightColorRef.current;
-                setHighlights((prev) =>
-                  prev.map((h) => (h.id === hit.id ? {...h, color: chosenColor} : h)),
-                );
-                void updateHighlightColor(hit.id, chosenColor).catch(() => {});
-                showHighlightToast(chosenColor);
-                return;
-              }
-              const anchorRect = new DOMRect(clientX - 2, clientY - 10, 4, 20);
-              const pos = computePalettePosition(anchorRect);
-              setPalette({
-                mode: 'edit',
-                x: pos.x,
-                y: pos.y,
-                placement: pos.placement,
-                highlightId: hit.id,
-                activeColor: hit.color,
-              });
-              return;
-            }
-          }
-          const tapRes = paintPdfWordAtClientPoint(
-            brush.pageNumber,
-            clientX,
-            clientY,
-            brush.strokeId,
-            brush.paintedKeys,
-          );
-          if (tapRes.painted) {
-            showHighlightToast(activeHighlightColorRef.current);
-          }
-        } else if (brush.paintedAny) {
-          showHighlightToast(activeHighlightColorRef.current);
-        }
-        return;
-      }
-
-      if (drawStateRef.current) {
-        finishScannedDraw(clientX, clientY);
-      }
-    },
-    [
-      computePalettePosition,
-      eraseHighlightAtClientPoint,
-      finishScannedDraw,
-      getPageFrameEl,
-      paintPdfWordAtClientPoint,
-      showHighlightToast,
-    ],
-  );
-
-  const isDrawing = drawState !== null || activeBrushTick > 0;
-
-  // Global listeners attached once per drag (never torn down mid-stroke)
-  useEffect(() => {
-    if (!isDrawing) return;
-    const onWinMove = (e: PointerEvent) => {
-      const brush = brushDragRef.current;
-      const scanned = drawStateRef.current;
-      if ((brush && brush.pointerId === e.pointerId) || (scanned && scanned.pointerId === e.pointerId)) {
-        moveBrushStroke(e.clientX, e.clientY);
-      }
-    };
-    const onWinUp = (e: PointerEvent) => {
-      const brush = brushDragRef.current;
-      const scanned = drawStateRef.current;
-      if ((brush && brush.pointerId === e.pointerId) || (scanned && scanned.pointerId === e.pointerId)) {
-        endBrushStroke(e.clientX, e.clientY);
-        setActiveBrushTick(0);
-      }
-    };
-    window.addEventListener('pointermove', onWinMove, {passive: true});
-    window.addEventListener('pointerup', onWinUp);
-    window.addEventListener('pointercancel', onWinUp);
-    return () => {
-      window.removeEventListener('pointermove', onWinMove);
-      window.removeEventListener('pointerup', onWinUp);
-      window.removeEventListener('pointercancel', onWinUp);
-    };
-  }, [endBrushStroke, isDrawing, moveBrushStroke]);
-
-  // Block native touch scroll/callout on PDF draw frames when Pen Mode is ON (critical for iPadOS Safari)
-  useEffect(() => {
-    if (!highlighterMode || layoutSettings.flowMode === 'scrolled') return;
-    const frames = [pageFrameRef.current, secondPageFrameRef.current].filter(
-      (el): el is HTMLDivElement => Boolean(el),
-    );
-    if (frames.length === 0) return;
-
-    const handleTouchMove = (e: globalThis.TouchEvent) => {
-      if (!highlighterModeRef.current) return;
-      const brush = brushDragRef.current;
-      const scanned = drawStateRef.current;
-      if ((!brush || brush.pointerId !== -1) && (!scanned || scanned.pointerId !== -1)) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const touch = e.touches[0];
-      if (!touch) return;
-      moveBrushStroke(touch.clientX, touch.clientY);
-    };
-
-    const handleTouchEnd = (e: globalThis.TouchEvent) => {
-      if (!highlighterModeRef.current) return;
-      const brush = brushDragRef.current;
-      const scanned = drawStateRef.current;
-      if ((!brush || brush.pointerId !== -1) && (!scanned || scanned.pointerId !== -1)) return;
-      const touch = e.changedTouches[0];
-      e.preventDefault();
-      e.stopPropagation();
-      endBrushStroke(touch?.clientX ?? 0, touch?.clientY ?? 0);
-    };
-
-    const onFrameTouchStart = (pageNum: number) => (e: globalThis.TouchEvent) => {
-      if (!highlighterModeRef.current || e.touches.length !== 1) return;
-      e.preventDefault();
-      e.stopPropagation();
-      const touch = e.touches[0];
-      if (!brushDragRef.current && !drawStateRef.current) {
-        beginStrokeOnPage(pageNum, touch.clientX, touch.clientY, -1);
-      }
-    };
-
-    const leftStart = onFrameTouchStart(currentPage);
-    const rightStart = onFrameTouchStart(currentPage + 1);
-    pageFrameRef.current?.addEventListener('touchstart', leftStart, {capture: true, passive: false});
-    secondPageFrameRef.current?.addEventListener('touchstart', rightStart, {capture: true, passive: false});
-    window.addEventListener('touchmove', handleTouchMove, {capture: true, passive: false});
-    window.addEventListener('touchend', handleTouchEnd, {capture: true, passive: false});
-    window.addEventListener('touchcancel', handleTouchEnd, {capture: true, passive: false});
-    return () => {
-      pageFrameRef.current?.removeEventListener('touchstart', leftStart, {capture: true});
-      secondPageFrameRef.current?.removeEventListener('touchstart', rightStart, {capture: true});
-      window.removeEventListener('touchmove', handleTouchMove, {capture: true});
-      window.removeEventListener('touchend', handleTouchEnd, {capture: true});
-      window.removeEventListener('touchcancel', handleTouchEnd, {capture: true});
-    };
-  }, [
-    beginStrokeOnPage,
-    currentPage,
-    endBrushStroke,
-    highlighterMode,
-    layoutSettings.flowMode,
-    moveBrushStroke,
-    showRightSpreadPage,
-  ]);
-
-  const startDrawOnPage = useCallback(
-    (pageNumber: number, e: ReactPointerEvent<HTMLDivElement>) => {
-      if (!highlighterModeRef.current) return;
-      if (e.pointerType === 'touch') return;
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      e.preventDefault();
-      e.stopPropagation();
-      beginStrokeOnPage(pageNumber, e.clientX, e.clientY, e.pointerId);
-      setActiveBrushTick((t) => t + 1);
-    },
-    [beginStrokeOnPage],
-  );
-
-  const handleContinuousCreateHighlight = useCallback(
-    (
-      pageNumber: number,
-      text: string,
-      rects: HighlightRect[],
-      color: HighlightColor,
-      wordIndex?: number,
-      strokeId?: string,
-    ) => {
-      const hl: BookHighlight = {
-        id: generateHighlightId(),
-        bookId: book.id,
-        page: pageNumber,
-        wordIndex,
-        strokeId,
-        text,
-        color,
-        rects,
-        createdAt: Date.now(),
-      };
-      setHighlights((prev) => sortHighlights([...prev, hl]));
-      setUndoHighlightIds((prev) => [...prev, hl.id]);
-      setPalette(null);
-      showHighlightToast(color);
-      void saveHighlight(hl).catch(() => {});
-    },
-    [book.id, showHighlightToast],
-  );
-
-  const handleContinuousRecolorHighlight = useCallback(
-    (id: string, color: HighlightColor) => {
-      setHighlights((prev) => prev.map((h) => (h.id === id ? {...h, color} : h)));
-      showHighlightToast(color);
-      void updateHighlightColor(id, color).catch(() => {});
-    },
-    [showHighlightToast],
-  );
-
-  const handleContinuousEraseHighlight = useCallback(
-    (id: string) => {
-      setHighlights((prev) => prev.filter((h) => h.id !== id));
-      setUndoHighlightIds((prev) => prev.filter((x) => x !== id));
-      showHighlightToast('erased');
-      void deleteHighlight(id).catch(() => {});
-    },
-    [showHighlightToast],
-  );
-
-  const handleContinuousTapHighlight = useCallback(
-    (hl: BookHighlight, clientX: number, clientY: number) => {
-      const anchorRect = new DOMRect(clientX - 2, clientY - 10, 4, 20);
-      const pos = computePalettePosition(anchorRect);
-      setPalette({
-        mode: 'edit',
-        x: pos.x,
-        y: pos.y,
-        placement: pos.placement,
-        highlightId: hl.id,
-        activeColor: hl.color,
-      });
-    },
-    [computePalettePosition],
-  );
+  const handleClearPdfSketchPage = useCallback(() => {
+    const locKey = `pdf_page_${currentPage}`;
+    const nextMap = {...drawingsByLocationRef.current};
+    delete nextMap[locKey];
+    drawingsByLocationRef.current = nextMap;
+    setDrawingsByLocation(nextMap);
+    saveBookDrawingsForLocation(book.id, locKey, []);
+  }, [book.id, currentPage]);
 
   const handleToggleBookmark = useCallback(async () => {
     const existing = bookmarks.find((b) => b.page === currentPage);
@@ -1646,73 +1075,39 @@ export function ReaderView({
               <Bookmark className="w-5 h-5 fill-current" />
             </button>
 
-            <div className="flex items-center gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setHighlighterMode((v) => !v);
-                  setPalette(null);
+            <button
+              type="button"
+              onClick={() => {
+                setDrawingMode((v) => !v);
+                clearSelectionAndPalette();
+              }}
+              aria-pressed={drawingMode}
+              aria-label="Sayfa İçi Çizim Modu"
+              title={
+                drawingMode
+                  ? 'Çizim Modunu Kapat'
+                  : 'Çizim ve Fosforlu Kalem Modunu Aç'
+              }
+              className={`inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                drawingMode
+                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-sm'
+                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <PenLine className="w-3.5 h-3.5 shrink-0" />
+              <span className="hidden sm:inline">Çizim</span>
+              <span
+                aria-hidden="true"
+                className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
+                style={{
+                  backgroundColor: getDrawingStrokeSwatch(
+                    drawingPenType,
+                    activeDrawingColor,
+                    isDarkTheme && canApplyThemeFilter,
+                  ),
                 }}
-                aria-pressed={highlighterMode}
-                aria-label="Fosforlu Kalem Modu"
-                title={
-                  highlighterMode
-                    ? 'Fosforlu Kalem Modunu Kapat'
-                    : 'Fosforlu Kalem Modunu Aç (Kelimeye dokun veya sürükle)'
-                }
-                className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                  highlighterMode
-                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-sm'
-                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <Highlighter className="w-3.5 h-3.5 shrink-0" />
-                <span className="hidden sm:inline">Kalem</span>
-                <span
-                  aria-hidden="true"
-                  className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
-                  style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
-                />
-              </button>
-
-              {highlighterMode && (
-                <div className="hidden md:flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
-                  {QUICK_BRUSH_COLORS.map((c) => {
-                    const selected = brushTool === 'brush' && activeHighlightColor === c.id;
-                    return (
-                      <button
-                        key={c.id}
-                        type="button"
-                        onClick={() => {
-                          setActiveHighlightColor(c.id);
-                          setBrushTool('brush');
-                        }}
-                        title={c.label}
-                        aria-label={`${c.label} fırça`}
-                        className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
-                          selected ? 'scale-115 ring-2 ring-[var(--accent)]' : 'opacity-85 hover:opacity-100'
-                        }`}
-                        style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
-                      />
-                    );
-                  })}
-                  <button
-                    type="button"
-                    onClick={() => setBrushTool((t) => (t === 'eraser' ? 'brush' : 'eraser'))}
-                    aria-pressed={brushTool === 'eraser'}
-                    title="Silgi modu"
-                    aria-label="Silgi modu"
-                    className={`p-1 rounded-md cursor-pointer transition-colors ${
-                      brushTool === 'eraser'
-                        ? 'bg-[var(--danger)] text-white'
-                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-                    }`}
-                  >
-                    <Eraser className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              )}
-            </div>
+              />
+            </button>
 
             <button
               type="button"
@@ -1761,8 +1156,8 @@ export function ReaderView({
               type="button"
               onClick={() => setActiveDrawer('highlights')}
               className="p-2 rounded-lg hover:bg-[var(--bg-hover)] cursor-pointer"
-              title="Çizdiklerim ve Ayraçlar"
-              aria-label="Çizdiklerim ve Ayraçlar"
+              title="Alıntılar, Notlar ve Ayraçlar"
+              aria-label="Alıntılar, Notlar ve Ayraçlar"
             >
               <Menu className="w-5 h-5" />
             </button>
@@ -1808,14 +1203,15 @@ export function ReaderView({
             isDarkTheme={isDarkTheme}
             fullScreen={!showMarginOrnaments}
             highlights={highlights}
-            highlighterMode={highlighterMode}
-            brushTool={brushTool}
-            activeHighlightColor={activeHighlightColor}
             pulsedHighlightId={pulsedHighlightId}
-            onCreateHighlight={handleContinuousCreateHighlight}
-            onRecolorHighlight={handleContinuousRecolorHighlight}
-            onEraseHighlight={handleContinuousEraseHighlight}
-            onTapHighlight={handleContinuousTapHighlight}
+            drawingsByLocation={drawingsByLocation}
+            drawingMode={drawingMode}
+            drawingPenType={drawingPenType}
+            drawingColor={activeDrawingColor}
+            drawingWidth={drawingWidth}
+            drawingToolMode={drawingToolMode}
+            onAddDrawingStroke={handleAddPdfDrawingStroke}
+            onRemoveDrawingStrokes={handleRemovePdfDrawingStrokes}
             onActivePageChange={handleScrolledPageChange}
             onToggleChrome={() => setShowChrome((v) => !v)}
           />
@@ -1836,12 +1232,13 @@ export function ReaderView({
               </div>
             )}
 
-            <div className={`relative z-20 flex items-stretch ${showRightSpreadPage ? 'gap-0' : ''}`}>
+            <div className="relative flex items-center justify-center px-3 sm:px-12 py-2 sm:py-4">
+              <div className={`relative z-20 flex items-stretch ${showRightSpreadPage ? 'gap-0' : ''}`}>
               <div
                 ref={pageFrameRef}
                 className={`relative rounded-[2px] bg-white transition-opacity duration-150 ${
                   isLoadingDoc ? 'opacity-0' : 'opacity-100'
-                } ${highlighterMode ? 'ring-2 ring-[var(--accent)]/45' : ''}`}
+                } ${drawingMode ? 'ring-2 ring-[var(--accent)]/45' : ''}`}
                 style={{
                   width: pageDim.width > 0 ? `${pageDim.width}px` : undefined,
                   height: pageDim.height > 0 ? `${pageDim.height}px` : undefined,
@@ -1905,48 +1302,6 @@ export function ReaderView({
                 </div>
 
                 <div ref={textLayerRef} className="reader-text-layer textLayer" />
-
-                {/* Direct brush/eraser overlay (active only in Fosforlu Kalem Modu) */}
-                {highlighterMode && (
-                  <div
-                    data-brush-overlay="true"
-                    role="presentation"
-                    aria-label="Fosforlu kalem çizim alanı"
-                    onPointerDown={(e) => startDrawOnPage(currentPage, e)}
-                    onClick={(e) => e.stopPropagation()}
-                    className="absolute inset-0 z-10 touch-none"
-                    style={{
-                      backgroundColor: 'rgba(255, 255, 255, 0.002)',
-                      cursor: getHighlighterCursorCss(brushTool, activeHighlightColor),
-                    }}
-                  >
-                    {drawState && drawState.pageNumber === currentPage && (() => {
-                      const left = Math.min(drawState.startX, drawState.currX);
-                      const right = Math.max(drawState.startX, drawState.currX);
-                      const topRaw = Math.min(drawState.startY, drawState.currY);
-                      const bottomRaw = Math.max(drawState.startY, drawState.currY);
-                      const minH = 0.022;
-                      const hRaw = bottomRaw - topRaw;
-                      const top = hRaw < minH ? Math.max(0, (topRaw + bottomRaw) / 2 - minH / 2) : topRaw;
-                      const height = hRaw < minH ? minH : hRaw;
-                      return (
-                        <div
-                          aria-hidden="true"
-                          className="absolute pointer-events-none rounded-[3px]"
-                          style={{
-                            left: `${left * 100}%`,
-                            top: `${top * 100}%`,
-                            width: `${Math.max(0.015, right - left) * 100}%`,
-                            height: `${height * 100}%`,
-                            backgroundColor: getHighlightSwatch(activeHighlightColor),
-                            opacity: isDarkTheme && canApplyThemeFilter ? 0.42 : 0.45,
-                            mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
-                          }}
-                        />
-                      );
-                    })()}
-                  </div>
-                )}
               </div>
 
               {/* Open-book spine crease divider & right facing page */}
@@ -1965,7 +1320,7 @@ export function ReaderView({
                     ref={secondPageFrameRef}
                     className={`relative rounded-[2px] bg-white transition-opacity duration-150 ${
                       isLoadingDoc ? 'opacity-0' : 'opacity-100'
-                    } ${highlighterMode ? 'ring-2 ring-[var(--accent)]/45' : ''}`}
+                    } ${drawingMode ? 'ring-2 ring-[var(--accent)]/45' : ''}`}
                     style={{
                       width: secondPageDim.width > 0 ? `${secondPageDim.width}px` : undefined,
                       height: secondPageDim.height > 0 ? `${secondPageDim.height}px` : undefined,
@@ -2025,49 +1380,24 @@ export function ReaderView({
                       })}
                     </div>
                     <div ref={secondTextLayerRef} className="reader-text-layer textLayer" />
-
-                    {highlighterMode && (
-                      <div
-                        data-brush-overlay="true"
-                        role="presentation"
-                        aria-label="Sağ sayfa fosforlu kalem çizim alanı"
-                        onPointerDown={(e) => startDrawOnPage(currentPage + 1, e)}
-                        onClick={(e) => e.stopPropagation()}
-                        className="absolute inset-0 z-10 touch-none"
-                        style={{
-                          backgroundColor: 'rgba(255, 255, 255, 0.002)',
-                          cursor: getHighlighterCursorCss(brushTool, activeHighlightColor),
-                        }}
-                      >
-                        {drawState && drawState.pageNumber === currentPage + 1 && (() => {
-                          const left = Math.min(drawState.startX, drawState.currX);
-                          const right = Math.max(drawState.startX, drawState.currX);
-                          const topRaw = Math.min(drawState.startY, drawState.currY);
-                          const bottomRaw = Math.max(drawState.startY, drawState.currY);
-                          const minH = 0.022;
-                          const hRaw = bottomRaw - topRaw;
-                          const top = hRaw < minH ? Math.max(0, (topRaw + bottomRaw) / 2 - minH / 2) : topRaw;
-                          const height = hRaw < minH ? minH : hRaw;
-                          return (
-                            <div
-                              aria-hidden="true"
-                              className="absolute pointer-events-none rounded-[3px]"
-                              style={{
-                                left: `${left * 100}%`,
-                                top: `${top * 100}%`,
-                                width: `${Math.max(0.015, right - left) * 100}%`,
-                                height: `${height * 100}%`,
-                                backgroundColor: getHighlightSwatch(activeHighlightColor),
-                                opacity: isDarkTheme && canApplyThemeFilter ? 0.42 : 0.45,
-                                mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
-                              }}
-                            />
-                          );
-                        })()}
-                      </div>
-                    )}
                   </div>
                 </>
+              )}
+              </div>
+
+              {!isLoadingDoc && (
+                <FreehandSketchLayer
+                  active={drawingMode}
+                  strokes={drawingsByLocation[`pdf_page_${currentPage}`] ?? []}
+                  penType={drawingPenType}
+                  color={activeDrawingColor}
+                  strokeWidth={drawingWidth}
+                  toolMode={drawingToolMode}
+                  isDarkSurface={isDarkTheme && canApplyThemeFilter}
+                  onAddStroke={(stroke) => handleAddPdfDrawingStroke(currentPage, stroke)}
+                  onRemoveStrokes={(ids) => handleRemovePdfDrawingStrokes(currentPage, ids)}
+                  ariaLabel={`Sayfa ${currentPage} serbest çizim alanı`}
+                />
               )}
             </div>
 
@@ -2120,47 +1450,63 @@ export function ReaderView({
         />
       )}
 
-      {/* Floating Quick Highlighter Trigger (always 1-tap accessible even in iPad Full-Screen mode) */}
-      {!docError && !isLoadingDoc && !highlighterMode && !activeDrawer && !noteModal && !dictionaryWord && !palette && (
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            setHighlighterMode(true);
-            clearSelectionAndPalette();
-            setIsAaOpen(false);
-          }}
-          aria-label="Fosforlu kalemi aç"
-          title="Fosforlu Kalem Modunu Aç"
-          className="fixed bottom-4 right-4 z-[54] inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-elevated)]/92 backdrop-blur-md border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] shadow-lg hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
+      {/* Floating Quick Trigger for Unified Drawing & Highlighter Mode */}
+      {!docError && !isLoadingDoc && !drawingMode && !activeDrawer && !noteModal && !dictionaryWord && !palette && (
+        <div
+          className={`fixed ${showChrome ? 'bottom-24' : 'bottom-4'} right-4 z-[54] flex items-center gap-2`}
         >
-          <Highlighter className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-          <span>Kalem</span>
-          <span
-            aria-hidden="true"
-            className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
-            style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
-          />
-        </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setDrawingMode(true);
+              clearSelectionAndPalette();
+              setIsAaOpen(false);
+            }}
+            aria-label="Sayfa içi çizim modunu aç"
+            title="Çizim ve Fosforlu Kalem Modunu Aç"
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[var(--bg-elevated)]/92 backdrop-blur-md border border-[var(--border-strong)] text-xs font-semibold text-[var(--text-primary)] shadow-lg hover:bg-[var(--bg-surface)] active:scale-95 transition-all cursor-pointer"
+          >
+            <PenLine className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+            <span>Çizim</span>
+            <span
+              aria-hidden="true"
+              className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
+              style={{
+                backgroundColor: getDrawingStrokeSwatch(
+                  drawingPenType,
+                  activeDrawingColor,
+                  isDarkTheme && canApplyThemeFilter,
+                ),
+              }}
+            />
+          </button>
+        </div>
       )}
 
-      {/* Floating Highlighter Pen Quick Bar */}
+      {/* Floating Unified Drawing & Highlighter Toolbar */}
       {!docError && !isLoadingDoc && (
-        <HighlighterPenBar
-          active={highlighterMode}
-          activeTool={brushTool}
-          onSelectTool={setBrushTool}
-          activeColor={activeHighlightColor}
-          onSelectColor={setActiveHighlightColor}
-          onUndo={handleUndoLastHighlight}
-          canUndo={undoHighlightIds.length > 0}
-          onClose={() => setHighlighterMode(false)}
-          lastSavedLabel={highlightToast}
+        <FreehandToolbar
+          active={drawingMode}
+          penType={drawingPenType}
+          onSelectPenType={setDrawingPenType}
+          color={activeDrawingColor}
+          onSelectColor={handleSelectDrawingColor}
+          strokeWidth={drawingWidth}
+          onSelectWidth={setDrawingWidth}
+          toolMode={drawingToolMode}
+          onSelectToolMode={setDrawingToolMode}
+          canUndo={(drawingsByLocation[`pdf_page_${currentPage}`]?.length ?? 0) > 0}
+          onUndo={handleUndoPdfDrawingStroke}
+          hasStrokes={(drawingsByLocation[`pdf_page_${currentPage}`]?.length ?? 0) > 0}
+          onClearPage={handleClearPdfSketchPage}
+          onClose={() => setDrawingMode(false)}
+          bottomOffsetClass={showChrome ? 'bottom-24' : 'bottom-4'}
         />
       )}
 
-      {/* Physical z-50 Edge Tap Strips above textLayer (hidden in Pen Mode so line edges stay drawable) */}
-      {!docError && !isLoadingDoc && layoutSettings.flowMode === 'paginated' && !highlighterMode && (
+      {/* Physical z-50 Edge Tap Strips above textLayer (hidden in Drawing Mode so page & edges stay drawable) */}
+      {!docError && !isLoadingDoc && layoutSettings.flowMode === 'paginated' && !drawingMode && (
         <ReaderEdgeControls
           showChrome={showChrome}
           canGoPrev={currentPage > 1}
@@ -2313,7 +1659,7 @@ export function ReaderView({
         </div>
       )}
 
-      {/* Floating Selection Palette (8 colors + Note + Dictionary) */}
+      {/* Floating Selection Palette (6 colors + Note + Dictionary) */}
       {palette && (
         <div
           ref={paletteRef}
@@ -2336,7 +1682,7 @@ export function ReaderView({
                 <button
                   key={c.id}
                   type="button"
-                  onClick={() => void handleSelectHighlightColor(c.id)}
+                  onClick={() => handleSelectHighlightColor(c.id)}
                   className={`w-8 h-8 rounded-full transition-transform hover:scale-110 cursor-pointer shadow-sm ${
                     isActive ? 'ring-2 ring-offset-2 ring-[var(--accent)] ring-offset-[var(--bg-elevated)]' : ''
                   }`}
@@ -2364,24 +1710,12 @@ export function ReaderView({
                 >
                   Sözlük
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setHighlighterMode(true);
-                    setPalette(null);
-                  }}
-                  title="Fosforlu Kalem Modunu Aç"
-                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold bg-[var(--bg-surface)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] cursor-pointer whitespace-nowrap"
-                >
-                  <Highlighter className="w-3.5 h-3.5" />
-                  <span>Kalem</span>
-                </button>
               </>
             ) : (
               <button
                 type="button"
                 onClick={() => {
-                  if (palette.highlightId) void handleDeleteHighlight(palette.highlightId);
+                  if (palette.highlightId) handleDeleteHighlight(palette.highlightId);
                 }}
                 className="inline-flex items-center gap-1 px-3 py-1 rounded-lg text-xs font-semibold text-[var(--danger)] hover:bg-[var(--danger-soft)] cursor-pointer"
               >
@@ -2436,15 +1770,10 @@ export function ReaderView({
               <button
                 type="button"
                 onClick={() => {
-                  setPalette({
-                    mode: 'create',
-                    x: 0,
-                    y: 0,
-                    placement: 'above',
+                  handleSelectHighlightColor(activeHighlightColor, noteInput.trim() || undefined, {
                     text: noteModal.text,
                     rects: noteModal.rects,
                   });
-                  void handleSelectHighlightColor(activeHighlightColor, noteInput.trim() || undefined);
                 }}
                 className="px-4 py-2 rounded-xl text-xs font-semibold bg-[var(--accent)] text-[var(--accent-fg)] cursor-pointer"
               >
@@ -2510,7 +1839,7 @@ export function ReaderView({
                     activeDrawer === 'highlights' ? 'border-[var(--accent)] text-[var(--text-primary)]' : 'border-transparent text-[var(--text-muted)]'
                   }`}
                 >
-                  Çizdiklerim ({highlights.length})
+                  Alıntılar & Notlar ({highlights.length})
                 </button>
                 <button
                   type="button"
@@ -2533,42 +1862,19 @@ export function ReaderView({
 
             <div className="flex-1 overflow-y-auto space-y-3">
               {activeDrawer === 'highlights' && (
-                highlights.length === 0 ? (
-                  <p className="text-sm text-[var(--text-secondary)] text-center py-12">Henüz fosforlu kalemle çizilmiş bir cümle yok.</p>
-                ) : (
-                  highlights.map((h) => (
-                    <div key={h.id} className="p-3.5 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveDrawer(null);
-                            goToPage(h.page || 1);
-                            setPulsedHighlightId(h.id);
-                            if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
-                            pulseTimerRef.current = window.setTimeout(() => setPulsedHighlightId(null), 2000);
-                          }}
-                          className="flex-1 text-left text-xs sm:text-sm font-medium text-[var(--text-primary)] hover:text-[var(--accent)] line-clamp-3 cursor-pointer"
-                        >
-                          <span className="font-semibold text-[var(--accent)] mr-1.5">Sayfa {h.page}:</span>
-                          &ldquo;{h.text}&rdquo;
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteHighlight(h.id)}
-                          className="p-1 text-[var(--text-muted)] hover:text-[var(--danger)] cursor-pointer"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      {h.note && (
-                        <p className="text-xs text-[var(--accent)] font-medium bg-[var(--accent-soft)] p-2 rounded-lg">
-                          Not: {h.note}
-                        </p>
-                      )}
-                    </div>
-                  ))
-                )
+                <QuotesNotesTab
+                  bookTitle={book.title}
+                  highlights={highlights}
+                  onNavigateToHighlight={(h) => {
+                    setActiveDrawer(null);
+                    goToPage(h.page || 1);
+                    setPulsedHighlightId(h.id);
+                    if (pulseTimerRef.current) window.clearTimeout(pulseTimerRef.current);
+                    pulseTimerRef.current = window.setTimeout(() => setPulsedHighlightId(null), 2000);
+                  }}
+                  onUpdateNote={handleUpdateHighlightNote}
+                  onDeleteHighlight={(h) => handleDeleteHighlight(h.id)}
+                />
               )}
 
               {activeDrawer === 'bookmarks' && (

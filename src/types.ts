@@ -29,15 +29,14 @@ export interface BookFileRecord {
   data: ArrayBuffer;
 }
 
+/** 6-color highlighter palette */
 export type HighlightColor =
   | 'yellow'
   | 'green'
-  | 'pink'
   | 'blue'
+  | 'pink'
   | 'purple'
-  | 'orange'
-  | 'teal'
-  | 'coral';
+  | 'orange';
 
 export interface HighlightRect {
   x: number;
@@ -53,12 +52,14 @@ export interface BookHighlight {
   bookId: string;
   page?: number;
   cfi?: string;
+  sectionHref?: string;
+  sectionLabel?: string;
   wordIndex?: number;
   strokeId?: string;
   text: string;
   color: HighlightColor;
   rects: HighlightRect[];
-  note?: string; // Personal note attached to the highlight
+  note?: string;
   createdAt: number;
 }
 
@@ -69,4 +70,30 @@ export interface BookBookmark {
   cfi?: string;
   label: string;
   createdAt: number;
+}
+
+/** Freehand sketch / margin drawing types (includes integrated highlighter marker colors) */
+export type DrawingPenType = 'pencil' | 'gel' | 'marker';
+export type DrawingInkColor = 'ink' | 'red' | 'navy' | 'green';
+export type DrawingStrokeColor = DrawingInkColor | HighlightColor;
+export type DrawingStrokeWidth = 1 | 2 | 3;
+export type DrawingToolMode = 'draw' | 'eraser';
+
+export interface NormalizedStrokePoint {
+  x: number; // 0..1 normalized to canvas width
+  y: number; // 0..1 normalized to canvas height
+}
+
+export interface DrawingStroke {
+  id: string;
+  penType: DrawingPenType;
+  color: DrawingStrokeColor;
+  width: DrawingStrokeWidth;
+  points: NormalizedStrokePoint[];
+  createdAt: number;
+}
+
+export interface BookAnnotationData {
+  highlights: BookHighlight[];
+  drawings: Record<string, DrawingStroke[]>;
 }

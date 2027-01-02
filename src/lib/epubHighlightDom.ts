@@ -1,8 +1,7 @@
-import {getHighlightRgba, getHighlightSwatch} from './highlights';
+import {getHighlightRgba} from './annotationStore';
 import type {BookHighlight, HighlightColor} from '../types';
 
 const HIGHLIGHT_STYLE_ID = 'sayfa-inline-highlight-style';
-const PEN_PREVIEW_LAYER_ID = 'sayfa-pen-preview-layer';
 
 /**
  * Injects theme-aware inline <mark> highlight styles directly inside an EPUB iframe document.
@@ -29,14 +28,12 @@ mark.sayfa-hl {
   -webkit-box-decoration-break: clone !important;
   cursor: pointer;
 }
-mark.sayfa-hl[data-hl-color="yellow"] { background-color: ${getHighlightRgba('yellow', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="green"]  { background-color: ${getHighlightRgba('green', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="pink"]   { background-color: ${getHighlightRgba('pink', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="blue"]   { background-color: ${getHighlightRgba('blue', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="purple"] { background-color: ${getHighlightRgba('purple', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="orange"] { background-color: ${getHighlightRgba('orange', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="teal"]   { background-color: ${getHighlightRgba('teal', isDark)} !important; }
-mark.sayfa-hl[data-hl-color="coral"]  { background-color: ${getHighlightRgba('coral', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="yellow"] { background-color: ${getHighlightRgba('yellow')} !important; }
+mark.sayfa-hl[data-hl-color="green"]  { background-color: ${getHighlightRgba('green')} !important; }
+mark.sayfa-hl[data-hl-color="blue"]   { background-color: ${getHighlightRgba('blue')} !important; }
+mark.sayfa-hl[data-hl-color="pink"]   { background-color: ${getHighlightRgba('pink')} !important; }
+mark.sayfa-hl[data-hl-color="purple"] { background-color: ${getHighlightRgba('purple')} !important; }
+mark.sayfa-hl[data-hl-color="orange"] { background-color: ${getHighlightRgba('orange')} !important; }
 `;
 }
 
@@ -119,10 +116,6 @@ function normalizeWhitespace(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
 }
 
-/**
- * Computes the character start offset of (targetNode, targetOffset) across all body text nodes.
- * Remains invariant before and after wrapping spans in <mark.sayfa-hl>.
- */
 export function getGlobalCharOffsetInDoc(
   doc: Document,
   targetNode: Node,
@@ -170,7 +163,6 @@ function findRangeByWordIndexAndText(
     curr = walker.nextNode();
   }
 
-  // Exact offset check first, then narrow ±24 char window if whitespace differed slightly
   let matchIdx = -1;
   const candidate = fullText.slice(wordIndex, wordIndex + rawText.length);
   if (normalizeWhitespace(candidate) === expected) {
@@ -269,6 +261,10 @@ export function paintHighlightFromRange(
   return wrapSegmentsWithMark(doc, segments, hlId, color, wordIndex);
 }
 
+function normalizeSectionHref(href?: string): string {
+  return (href ?? '').split('#')[0].replace(/^\.\//, '');
+}
+
 export function paintStoredHighlightInIframe(
   doc: Document | undefined,
   contents: any,
@@ -280,6 +276,12 @@ export function paintStoredHighlightInIframe(
 
   if (doc.querySelector(`mark.sayfa-hl[data-hl-id="${hl.id}"]`)) {
     return true;
+  }
+
+  const currentHref = normalizeSectionHref(contents?.section?.href);
+  const targetHref = normalizeSectionHref(hl.sectionHref);
+  if (targetHref && currentHref && targetHref !== currentHref) {
+    return false;
   }
 
   let range: Range | null = null;
@@ -298,7 +300,8 @@ export function paintStoredHighlightInIframe(
     range = findRangeByWordIndexAndText(doc, hl.wordIndex, hl.text);
   }
 
-  if (!range && hl.text) {
+  // Only fall back to global text search when no specific sectionHref mismatch exists and snippet is distinct
+  if (!range && hl.text && (targetHref === currentHref || hl.text.length >= 6)) {
     range = findRangeByTextSnippet(doc, hl.text);
   }
 
@@ -332,10 +335,6 @@ export function updateHighlightColorInIframe(
   });
 }
 
-/**
- * Finds and removes any painted <mark.sayfa-hl> under (x, y) inside an EPUB iframe.
- * Returns the erased highlight IDs so caller can update state & localStorage immediately.
- */
 export function eraseMarksAtPoint(doc: Document, x: number, y: number): string[] {
   const hitIds = new Set<string>();
   try {
@@ -375,21 +374,15 @@ export function eraseMarksAtPoint(doc: Document, x: number, y: number): string[]
   return erased;
 }
 
-/**
- * Resolves the closest Text node and character offset for any viewport (x, y) coordinate inside an EPUB iframe.
- * Handles cases where caretRangeFromPoint returns an Element node (line ends, inline wrappers, margins).
- */
 export function resolveCaretPoint(
   doc: Document,
   x: number,
   y: number,
 ): {node: Text; offset: number} | null {
-  const resolveElementToText = (el: Node, rawOffset: number): {node: Text; offset: number} | null => {
-    const targetEl = el.nodeType === 1 ? (el as Element) : el.parentElement;
-    if (!targetEl) return null;
-
-    const child = el.childNodes?.[Math.max(0, Math.min(rawOffset, Math.max(0, (el.childNodes?.length ?? 1) - 1)))];
-    const searchRoot = child ?? targetEl;
+  const findClosestTextInRoot = (
+    searchRoot: Node,
+    maxDist: number,
+  ): {node: Text; offset: number} | null => {
     const walker = doc.createTreeWalker(searchRoot, 4 /* NodeFilter.SHOW_TEXT */);
     let bestNode: Text | null = null;
     let bestDist = Infinity;
@@ -412,7 +405,7 @@ export function resolveCaretPoint(
       }
       curr = walker.nextNode();
     }
-    if (!bestNode || bestDist > 36) return null;
+    if (!bestNode || bestDist > maxDist) return null;
 
     const len = bestNode.nodeValue?.length ?? 0;
     let bestOffset = 0;
@@ -434,6 +427,26 @@ export function resolveCaretPoint(
     return {node: bestNode, offset: bestOffset};
   };
 
+  const resolveElementToText = (el: Node, rawOffset: number): {node: Text; offset: number} | null => {
+    const targetEl = el.nodeType === 1 ? (el as Element) : el.parentElement;
+    if (!targetEl) return null;
+
+    const child =
+      el.childNodes?.[Math.max(0, Math.min(rawOffset, Math.max(0, (el.childNodes?.length ?? 1) - 1)))];
+    if (child && (child.nodeType !== 3 || (child.nodeValue || '').trim().length > 0)) {
+      const direct = findClosestTextInRoot(child, 32);
+      if (direct) return direct;
+    }
+
+    const fromTarget = findClosestTextInRoot(targetEl, 36);
+    if (fromTarget) return fromTarget;
+
+    if (doc.body && targetEl !== doc.body) {
+      return findClosestTextInRoot(doc.body, 36);
+    }
+    return null;
+  };
+
   try {
     const anyDoc = doc as Document & {
       caretRangeFromPoint?: (px: number, py: number) => Range | null;
@@ -443,22 +456,25 @@ export function resolveCaretPoint(
     if (typeof anyDoc.caretRangeFromPoint === 'function') {
       const r = anyDoc.caretRangeFromPoint(x, y);
       if (r) {
-        if (r.startContainer.nodeType === 3) {
+        if (r.startContainer.nodeType === 3 && (r.startContainer.nodeValue || '').trim().length > 0) {
           return {node: r.startContainer as Text, offset: r.startOffset};
         }
-        return resolveElementToText(r.startContainer, r.startOffset);
+        const resolved = resolveElementToText(r.startContainer, r.startOffset);
+        if (resolved) return resolved;
       }
     } else if (typeof anyDoc.caretPositionFromPoint === 'function') {
       const pos = anyDoc.caretPositionFromPoint(x, y);
       if (pos) {
-        if (pos.offsetNode.nodeType === 3) {
+        if (pos.offsetNode.nodeType === 3 && (pos.offsetNode.nodeValue || '').trim().length > 0) {
           return {node: pos.offsetNode as Text, offset: pos.offset};
         }
-        return resolveElementToText(pos.offsetNode, pos.offset);
+        const resolved = resolveElementToText(pos.offsetNode, pos.offset);
+        if (resolved) return resolved;
       }
     }
   } catch {}
-  return null;
+
+  return doc.body ? findClosestTextInRoot(doc.body, 32) : null;
 }
 
 const WORD_CHAR_RE = /[\p{L}\p{N}\p{M}]/u;
@@ -471,20 +487,16 @@ export interface ResolvedWordAtPoint {
   existingMark: HTMLElement | null;
 }
 
-/**
- * Resolves the exact single word at (clientX, clientY) inside an EPUB iframe using
- * caretRangeFromPoint / caretPositionFromPoint + Unicode word boundary expansion.
- */
 export function resolveWordAtPoint(
   doc: Document,
-  win: Window,
+  _win: Window,
   clientX: number,
   clientY: number,
 ): ResolvedWordAtPoint | null {
   if (!doc.body) return null;
-  const vw = win.innerWidth || 1200;
-  const vh = win.innerHeight || 900;
-  if (clientX < 0 || clientX > vw || clientY < 0 || clientY > vh) return null;
+  if (!Number.isFinite(clientX) || !Number.isFinite(clientY) || clientX < 0 || clientY < 0) {
+    return null;
+  }
 
   const target = resolveCaretPoint(doc, clientX, clientY);
   if (!target || !(target.node.nodeValue || '').trim()) {
@@ -492,7 +504,8 @@ export function resolveWordAtPoint(
   }
 
   const blockEl =
-    target.node.parentElement?.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td, pre, div') ??
+    target.node.parentElement?.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td, pre') ??
+    target.node.parentElement?.closest('div') ??
     target.node.parentElement ??
     doc.body;
   if (!blockEl) return null;
@@ -533,13 +546,19 @@ export function resolveWordAtPoint(
 
   let anchor = tapGlobalOffset;
   if (!isWordChar(anchor)) {
-    if (anchor > 0 && isWordChar(anchor - 1)) {
-      anchor -= 1;
-    } else if (anchor + 1 < blockText.length && isWordChar(anchor + 1)) {
-      anchor += 1;
-    } else {
-      return null;
+    let found = -1;
+    for (let delta = 1; delta <= 6; delta += 1) {
+      if (anchor - delta >= 0 && isWordChar(anchor - delta)) {
+        found = anchor - delta;
+        break;
+      }
+      if (anchor + delta < blockText.length && isWordChar(anchor + delta)) {
+        found = anchor + delta;
+        break;
+      }
     }
+    if (found < 0) return null;
+    anchor = found;
   }
 
   let start = anchor;
@@ -564,18 +583,17 @@ export function resolveWordAtPoint(
     range.setEnd(endEntry.node, endOffset);
     if (range.collapsed) return null;
 
-    // Verify tap/cursor is actually near the word's visible bounding rect (reject far empty-margin clicks)
     const rects = Array.from(range.getClientRects()).filter(
-      (r) => r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh,
+      (r) => r.width > 0 && r.height > 0,
     );
     if (rects.length === 0) return null;
 
     const nearWord = rects.some(
       (r) =>
-        clientX >= r.left - 14 &&
-        clientX <= r.right + 14 &&
-        clientY >= r.top - 10 &&
-        clientY <= r.bottom + 10,
+        clientX >= r.left - 18 &&
+        clientX <= r.right + 18 &&
+        clientY >= r.top - 14 &&
+        clientY <= r.bottom + 14,
     );
     if (!nearWord) return null;
 
@@ -593,295 +611,4 @@ export function resolveWordAtPoint(
   } catch {
     return null;
   }
-}
-
-/**
- * Computes a clean DOM Range for a direct pen drag inside an EPUB iframe (mouse or finger).
- * Works across multi-column pagination, inline formatting tags, and drags starting in margins.
- */
-export function resolveRangeFromPenSwipe(
-  doc: Document,
-  win: Window,
-  startX: number,
-  startY: number,
-  currX: number,
-  currY: number,
-): Range | null {
-  if (!doc.body) return null;
-
-  const vw = win.innerWidth || 1200;
-  const vh = win.innerHeight || 900;
-  const left = Math.min(startX, currX);
-  const right = Math.max(startX, currX);
-  const top = Math.min(startY, currY) - 14;
-  const bottom = Math.max(startY, currY) + 14;
-  const isSingleLine = Math.abs(currY - startY) < 28;
-
-  const c1 = resolveCaretPoint(doc, startX, startY);
-  const c2 = resolveCaretPoint(doc, currX, currY);
-  if (c1 && c2) {
-    try {
-      const r1 = doc.createRange();
-      r1.setStart(c1.node, Math.min(c1.offset, c1.node.length));
-      r1.collapse(true);
-      const r2 = doc.createRange();
-      r2.setStart(c2.node, Math.min(c2.offset, c2.node.length));
-      r2.collapse(true);
-
-      const cmp = r1.compareBoundaryPoints(Range.START_TO_START, r2);
-      const range = doc.createRange();
-      if (cmp <= 0) {
-        range.setStart(c1.node, Math.min(c1.offset, c1.node.length));
-        range.setEnd(c2.node, Math.min(c2.offset, c2.node.length));
-      } else {
-        range.setStart(c2.node, Math.min(c2.offset, c2.node.length));
-        range.setEnd(c1.node, Math.min(c1.offset, c1.node.length));
-      }
-
-      if (!range.collapsed && range.toString().trim().length > 0) {
-        const rects = Array.from(range.getClientRects()).filter(
-          (rr) => rr.width > 0 && rr.height > 0 && rr.right > 0 && rr.left < vw,
-        );
-        if (rects.length > 0) {
-          return range;
-        }
-      }
-    } catch {}
-  }
-
-  const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
-  let firstNode: Text | null = null;
-  let firstOffset = 0;
-  let lastNode: Text | null = null;
-  let lastOffset = 0;
-
-  let curr = walker.nextNode();
-  const charRange = doc.createRange();
-  const nodeRange = doc.createRange();
-  const topBound = Math.min(startY, currY);
-  const bottomBound = Math.max(startY, currY);
-  const topStartX = startY <= currY ? startX : currX;
-  const bottomEndX = startY <= currY ? currX : startX;
-
-  while (curr) {
-    const textNode = curr as Text;
-    const len = textNode.nodeValue?.length ?? 0;
-    if (len > 0 && textNode.nodeValue!.trim().length > 0 && !textNode.parentElement?.closest('script, style')) {
-      nodeRange.selectNodeContents(textNode);
-      const nodeRects = Array.from(nodeRange.getClientRects());
-      const hitsVisibleBand = nodeRects.some(
-        (rr) =>
-          rr.width > 0 &&
-          rr.height > 0 &&
-          rr.right > 0 &&
-          rr.left < vw &&
-          rr.bottom > 0 &&
-          rr.top < vh &&
-          rr.bottom >= top &&
-          rr.top <= bottom &&
-          (!isSingleLine || (rr.right >= left - 8 && rr.left <= right + 8)),
-      );
-
-      if (hitsVisibleBand) {
-        for (let i = 0; i < len; i += 1) {
-          charRange.setStart(textNode, i);
-          charRange.setEnd(textNode, i + 1);
-          const cr = charRange.getBoundingClientRect();
-          if (cr.width <= 0 || cr.height <= 0) continue;
-          if (cr.right <= 0 || cr.left >= vw) continue;
-          if (cr.bottom < top || cr.top > bottom) continue;
-
-          const cy = (cr.top + cr.bottom) / 2;
-          let inBand = false;
-          if (isSingleLine) {
-            inBand = cr.right >= left - 4 && cr.left <= right + 4;
-          } else if (cr.top <= topBound + 6 && cr.bottom >= topBound - 12) {
-            inBand = cr.right >= topStartX - 4;
-          } else if (cr.bottom >= bottomBound - 6 && cr.top <= bottomBound + 12) {
-            inBand = cr.left <= bottomEndX + 4;
-          } else if (cy >= topBound && cy <= bottomBound) {
-            inBand = true;
-          }
-
-          if (inBand) {
-            if (!firstNode) {
-              firstNode = textNode;
-              firstOffset = i;
-            }
-            lastNode = textNode;
-            lastOffset = i + 1;
-          }
-        }
-      }
-    }
-    curr = walker.nextNode();
-  }
-
-  if (firstNode && lastNode) {
-    try {
-      const result = doc.createRange();
-      result.setStart(firstNode, firstOffset);
-      result.setEnd(lastNode, lastOffset);
-      if (!result.collapsed && result.toString().trim().length > 0) {
-        return result;
-      }
-    } catch {}
-  }
-
-  return null;
-}
-
-/**
- * Resolves a sentence Range around a tap point inside an EPUB iframe (even across inline <em>/<span> tags).
- */
-export function resolveSentenceRangeFromTap(
-  doc: Document,
-  win: Window,
-  clientX: number,
-  clientY: number,
-  clickedEl: HTMLElement | null,
-): Range | null {
-  const vw = win.innerWidth || 1200;
-  let target = resolveCaretPoint(doc, clientX, clientY);
-
-  if (!target || !(target.node.nodeValue || '').trim()) {
-    const container =
-      clickedEl?.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td') ??
-      clickedEl?.closest('div') ??
-      clickedEl ??
-      doc.body;
-    if (!container) return null;
-
-    const walker = doc.createTreeWalker(container, 4 /* NodeFilter.SHOW_TEXT */);
-    let bestNode: Text | null = null;
-    let bestDist = Infinity;
-    const testRange = doc.createRange();
-    let curr = walker.nextNode();
-    while (curr) {
-      const textNode = curr as Text;
-      if ((textNode.nodeValue || '').trim().length > 0 && !textNode.parentElement?.closest('script, style')) {
-        testRange.selectNodeContents(textNode);
-        for (const rr of Array.from(testRange.getClientRects())) {
-          if (rr.right <= 0 || rr.left >= vw) continue;
-          const dy = clientY < rr.top ? rr.top - clientY : clientY > rr.bottom ? clientY - rr.bottom : 0;
-          const dx = clientX < rr.left ? rr.left - clientX : clientX > rr.right ? clientX - rr.right : 0;
-          const dist = dy * 2 + dx;
-          if (dist < bestDist) {
-            bestDist = dist;
-            bestNode = textNode;
-          }
-        }
-      }
-      curr = walker.nextNode();
-    }
-    if (!bestNode || bestDist > 64) return null;
-    target = {node: bestNode, offset: Math.floor((bestNode.nodeValue?.length ?? 0) / 2)};
-  }
-
-  const blockEl =
-    target.node.parentElement?.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td') ??
-    target.node.parentElement?.closest('div') ??
-    target.node.parentElement ??
-    doc.body;
-  if (!blockEl) return null;
-
-  const entries: Array<{node: Text; start: number; end: number}> = [];
-  let blockText = '';
-  let tapGlobalOffset = 0;
-
-  const walker = doc.createTreeWalker(blockEl, 4 /* NodeFilter.SHOW_TEXT */);
-  let curr = walker.nextNode();
-  while (curr) {
-    const tn = curr as Text;
-    const val = tn.nodeValue ?? '';
-    if (val.length > 0 && !tn.parentElement?.closest('script, style')) {
-      const start = blockText.length;
-      if (tn === target.node) {
-        tapGlobalOffset = start + Math.max(0, Math.min(val.length - 1, target.offset));
-      }
-      blockText += val;
-      entries.push({node: tn, start, end: blockText.length});
-    }
-    curr = walker.nextNode();
-  }
-
-  if (!blockText.trim() || entries.length === 0) return null;
-
-  let start = tapGlobalOffset;
-  while (start > 0 && !/[.!?\n]/.test(blockText[start - 1])) start -= 1;
-  while (start < blockText.length && /\s/.test(blockText[start])) start += 1;
-
-  let end = tapGlobalOffset;
-  while (end < blockText.length && !/[.!?\n]/.test(blockText[end])) end += 1;
-  if (end < blockText.length && /[.!?]/.test(blockText[end])) end += 1;
-  while (end > start && /\s/.test(blockText[end - 1])) end -= 1;
-
-  if (end <= start) return null;
-
-  const startEntry = entries.find((e) => start >= e.start && start < e.end);
-  const endEntry = entries.find((e) => end > e.start && end <= e.end);
-  if (!startEntry || !endEntry) return null;
-
-  try {
-    const range = doc.createRange();
-    range.setStart(startEntry.node, start - startEntry.start);
-    range.setEnd(endEntry.node, end - endEntry.start);
-    return range.collapsed ? null : range;
-  } catch {
-    return null;
-  }
-}
-
-export function renderPenPreviewRects(
-  doc: Document,
-  win: Window,
-  range: Range | null,
-  color: HighlightColor,
-  isDark: boolean,
-): void {
-  let layer = doc.getElementById(PEN_PREVIEW_LAYER_ID) as HTMLDivElement | null;
-  if (!range) {
-    if (layer) layer.innerHTML = '';
-    return;
-  }
-
-  if (!layer) {
-    layer = doc.createElement('div');
-    layer.id = PEN_PREVIEW_LAYER_ID;
-    layer.style.position = 'fixed';
-    layer.style.inset = '0';
-    layer.style.pointerEvents = 'none';
-    layer.style.zIndex = '2147483647';
-    doc.documentElement.appendChild(layer);
-  }
-
-  const vw = win.innerWidth || 1200;
-  const vh = win.innerHeight || 900;
-  const rects = Array.from(range.getClientRects()).filter(
-    (rr) => rr.width >= 2 && rr.height >= 4 && rr.right > 0 && rr.left < vw && rr.bottom > 0 && rr.top < vh,
-  );
-
-  const swatch = getHighlightSwatch(color);
-  const opacity = isDark ? '0.42' : '0.45';
-
-  layer.innerHTML = '';
-  for (const r of rects) {
-    const bar = doc.createElement('div');
-    bar.style.position = 'fixed';
-    bar.style.left = `${r.left}px`;
-    bar.style.top = `${r.top}px`;
-    bar.style.width = `${r.width}px`;
-    bar.style.height = `${r.height}px`;
-    bar.style.borderRadius = '3px';
-    bar.style.backgroundColor = swatch;
-    bar.style.opacity = opacity;
-    bar.style.pointerEvents = 'none';
-    layer.appendChild(bar);
-  }
-}
-
-export function clearPenPreviewRects(doc: Document | undefined): void {
-  if (!doc) return;
-  const layer = doc.getElementById(PEN_PREVIEW_LAYER_ID);
-  if (layer) layer.innerHTML = '';
 }

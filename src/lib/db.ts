@@ -1,10 +1,9 @@
 import type {
   BookBookmark,
   BookFileRecord,
-  BookHighlight,
   BookMeta,
-  HighlightColor,
 } from '../types';
+import {removeBookAnnotations} from './annotationStore';
 
 const DB_NAME = 'sayfa_reader_library_v2';
 const DB_VERSION = 3;
@@ -192,52 +191,7 @@ export async function deleteBook(id: string): Promise<void> {
   clearStoreByBook(NOTES_STORE);
 
   await transactionDone(tx);
-  try {
-    window.localStorage.removeItem(`sayfa_book_highlights_v1_${id}`);
-  } catch {}
-}
-
-export async function getAllHighlights(): Promise<BookHighlight[]> {
-  const db = await openDb();
-  const tx = db.transaction(HIGHLIGHTS_STORE, 'readonly');
-  const items = await requestToPromise<BookHighlight[]>(
-    tx.objectStore(HIGHLIGHTS_STORE).getAll(),
-  );
-  return sortHighlights(items);
-}
-
-export async function getHighlightsByBook(bookId: string): Promise<BookHighlight[]> {
-  const db = await openDb();
-  const tx = db.transaction(HIGHLIGHTS_STORE, 'readonly');
-  const index = tx.objectStore(HIGHLIGHTS_STORE).index('by_book');
-  const items = await requestToPromise<BookHighlight[]>(index.getAll(IDBKeyRange.only(bookId)));
-  return sortHighlights(items);
-}
-
-export async function saveHighlight(highlight: BookHighlight): Promise<void> {
-  const db = await openDb();
-  const tx = db.transaction(HIGHLIGHTS_STORE, 'readwrite');
-  tx.objectStore(HIGHLIGHTS_STORE).put(highlight);
-  await transactionDone(tx);
-}
-
-export async function updateHighlightColor(id: string, color: HighlightColor): Promise<void> {
-  const db = await openDb();
-  const tx = db.transaction(HIGHLIGHTS_STORE, 'readwrite');
-  const store = tx.objectStore(HIGHLIGHTS_STORE);
-  const existing = await requestToPromise<BookHighlight | undefined>(store.get(id));
-  if (existing) {
-    existing.color = color;
-    store.put(existing);
-  }
-  await transactionDone(tx);
-}
-
-export async function deleteHighlight(id: string): Promise<void> {
-  const db = await openDb();
-  const tx = db.transaction(HIGHLIGHTS_STORE, 'readwrite');
-  tx.objectStore(HIGHLIGHTS_STORE).delete(id);
-  await transactionDone(tx);
+  removeBookAnnotations(id);
 }
 
 export async function getBookBookmarks(bookId: string): Promise<BookBookmark[]> {
@@ -260,13 +214,4 @@ export async function deleteBookmark(id: string): Promise<void> {
   const tx = db.transaction(BOOKMARKS_STORE, 'readwrite');
   tx.objectStore(BOOKMARKS_STORE).delete(id);
   await transactionDone(tx);
-}
-
-export function sortHighlights(items: BookHighlight[]): BookHighlight[] {
-  return [...items].sort((a, b) => {
-    if (a.page !== undefined && b.page !== undefined && a.page !== b.page) {
-      return a.page - b.page;
-    }
-    return a.createdAt - b.createdAt;
-  });
 }
