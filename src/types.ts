@@ -36,6 +36,8 @@ export type HighlightColor =
   | 'blue'
   | 'pink'
   | 'purple'
+  | 'orchid'
+  | 'amethyst'
   | 'orange';
 
 export interface HighlightRect {
@@ -74,7 +76,7 @@ export interface BookBookmark {
 
 /** Freehand sketch / margin drawing types (includes integrated highlighter marker colors) */
 export type DrawingPenType = 'pencil' | 'gel' | 'marker';
-export type DrawingInkColor = 'ink' | 'red' | 'navy' | 'green';
+export type DrawingInkColor = 'ink' | 'red' | 'navy' | 'green' | 'lilac' | 'violet' | 'plum';
 export type DrawingStrokeColor = DrawingInkColor | HighlightColor;
 export type DrawingStrokeWidth = 1 | 2 | 3;
 export type DrawingToolMode = 'draw' | 'eraser';

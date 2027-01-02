@@ -56,6 +56,20 @@ export const HIGHLIGHT_COLORS: HighlightColorMeta[] = [
     rgba: 'rgba(206, 147, 216, 0.45)',
   },
   {
+    id: 'orchid',
+    label: 'Orkide Moru',
+    swatch: '#AB47BC',
+    border: 'rgba(107, 33, 168, 0.5)',
+    rgba: 'rgba(171, 71, 188, 0.45)',
+  },
+  {
+    id: 'amethyst',
+    label: 'Ametist Moru',
+    swatch: '#7E57C2',
+    border: 'rgba(76, 29, 149, 0.52)',
+    rgba: 'rgba(126, 87, 194, 0.45)',
+  },
+  {
     id: 'orange',
     label: 'Kehribar Turuncusu',
     swatch: '#FFAB40',
@@ -80,6 +94,9 @@ export const DRAWING_INK_COLORS: Array<{
   {id: 'red', label: 'Kırmızı', hex: '#DC2626', darkSurfaceHex: '#F87171'},
   {id: 'navy', label: 'Lacivert', hex: '#1E3A8A', darkSurfaceHex: '#60A5FA'},
   {id: 'green', label: 'Yeşil', hex: '#15803D', darkSurfaceHex: '#4ADE80'},
+  {id: 'lilac', label: 'Açık Mor (Lila)', hex: '#A855F7', darkSurfaceHex: '#D8B4FE'},
+  {id: 'violet', label: 'Klasik Mor', hex: '#7C3AED', darkSurfaceHex: '#C084FC'},
+  {id: 'plum', label: 'Koyu Mor (Mürdüm)', hex: '#4C1D95', darkSurfaceHex: '#A78BFA'},
 ];
 
 export function isHighlightColor(raw: string | undefined): raw is HighlightColor {
@@ -89,12 +106,22 @@ export function isHighlightColor(raw: string | undefined): raw is HighlightColor
     raw === 'blue' ||
     raw === 'pink' ||
     raw === 'purple' ||
+    raw === 'orchid' ||
+    raw === 'amethyst' ||
     raw === 'orange'
   );
 }
 
 export function isDrawingInkColor(raw: string | undefined): raw is DrawingInkColor {
-  return raw === 'ink' || raw === 'red' || raw === 'navy' || raw === 'green';
+  return (
+    raw === 'ink' ||
+    raw === 'red' ||
+    raw === 'navy' ||
+    raw === 'green' ||
+    raw === 'lilac' ||
+    raw === 'violet' ||
+    raw === 'plum'
+  );
 }
 
 export function getDrawingStrokeSwatch(
@@ -118,7 +145,16 @@ const HIGHLIGHT_PREF_KEY = 'sayfa_active_highlight_color_v2';
 const HIGHLIGHT_TOOL_KEY = 'sayfa_active_brush_tool_v2';
 
 export function normalizeHighlightColor(raw: string | undefined): HighlightColor {
-  if (raw === 'yellow' || raw === 'green' || raw === 'blue' || raw === 'pink' || raw === 'purple' || raw === 'orange') {
+  if (
+    raw === 'yellow' ||
+    raw === 'green' ||
+    raw === 'blue' ||
+    raw === 'pink' ||
+    raw === 'purple' ||
+    raw === 'orchid' ||
+    raw === 'amethyst' ||
+    raw === 'orange'
+  ) {
     return raw;
   }
   if (raw === 'teal') return 'blue';

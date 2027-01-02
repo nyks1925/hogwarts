@@ -33,6 +33,8 @@ mark.sayfa-hl[data-hl-color="green"]  { background-color: ${getHighlightRgba('gr
 mark.sayfa-hl[data-hl-color="blue"]   { background-color: ${getHighlightRgba('blue')} !important; }
 mark.sayfa-hl[data-hl-color="pink"]   { background-color: ${getHighlightRgba('pink')} !important; }
 mark.sayfa-hl[data-hl-color="purple"] { background-color: ${getHighlightRgba('purple')} !important; }
+mark.sayfa-hl[data-hl-color="orchid"] { background-color: ${getHighlightRgba('orchid')} !important; }
+mark.sayfa-hl[data-hl-color="amethyst"] { background-color: ${getHighlightRgba('amethyst')} !important; }
 mark.sayfa-hl[data-hl-color="orange"] { background-color: ${getHighlightRgba('orange')} !important; }
 `;
 }
