@@ -6,6 +6,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Eraser,
   Eye,
   EyeOff,
   Highlighter,
@@ -37,9 +38,16 @@ import {
   extractNormalizedRects,
   generateHighlightId,
   getHighlightColorLabel,
+  getHighlighterCursorCss,
   getHighlightSwatch,
+  getStoredBrushTool,
   getStoredHighlightColor,
   HIGHLIGHT_COLORS,
+  loadHighlightsFromLocalStorage,
+  mergeHighlightsById,
+  QUICK_BRUSH_COLORS,
+  saveHighlightsToLocalStorage,
+  saveStoredBrushTool,
   saveStoredHighlightColor,
 } from '../lib/highlights';
 import {
@@ -49,6 +57,7 @@ import {
   type PdfRenderTask,
   type PdfTextLayerTask,
 } from '../lib/pdf';
+import {resolvePdfWordAtPoint, sampleLinePoints} from '../lib/pdfWordBrush';
 import {
   getStoredReaderLayout,
   resolveEffectiveColumnMode,
@@ -59,6 +68,7 @@ import type {
   BookBookmark,
   BookHighlight,
   BookMeta,
+  BrushToolMode,
   HighlightColor,
   HighlightRect,
   ThemeMode,
@@ -121,11 +131,13 @@ export function ReaderView({
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const secondCanvasRef = useRef<HTMLCanvasElement>(null);
   const textLayerRef = useRef<HTMLDivElement>(null);
+  const secondTextLayerRef = useRef<HTMLDivElement>(null);
   const paletteRef = useRef<HTMLDivElement>(null);
   const pdfDocRef = useRef<PdfDocumentProxy | null>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
   const secondRenderTaskRef = useRef<PdfRenderTask | null>(null);
   const textLayerTaskRef = useRef<PdfTextLayerTask | null>(null);
+  const secondTextLayerTaskRef = useRef<PdfTextLayerTask | null>(null);
   const touchStartRef = useRef<{x: number; y: number; time: number} | null>(null);
   const flashTimerRef = useRef<number | null>(null);
   const selectionTimerRef = useRef<number | null>(null);
@@ -184,6 +196,7 @@ export function ReaderView({
   const [highlights, setHighlights] = useState<BookHighlight[]>([]);
   const [bookmarks, setBookmarks] = useState<BookBookmark[]>([]);
   const [highlighterMode, setHighlighterMode] = useState(false);
+  const [brushTool, setBrushTool] = useState<BrushToolMode>(getStoredBrushTool);
   const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>(
     getStoredHighlightColor,
   );
@@ -205,9 +218,26 @@ export function ReaderView({
     currY: number;
     pointerId: number;
   } | null>(null);
+  const brushDragRef = useRef<{
+    pageNumber: number;
+    pointerId: number;
+    strokeId: string;
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    moved: boolean;
+    paintedKeys: Set<string>;
+    paintedAny: boolean;
+    erasedAny: boolean;
+  } | null>(null);
+  const [activeBrushTick, setActiveBrushTick] = useState(0);
   const highlightToastTimerRef = useRef<number | null>(null);
   const highlighterModeRef = useRef(false);
+  const brushToolRef = useRef<BrushToolMode>(brushTool);
   const activeHighlightColorRef = useRef<HighlightColor>(activeHighlightColor);
+  const highlightsRef = useRef<BookHighlight[]>([]);
+  const highlightsLoadedRef = useRef(false);
   const [activeDrawer, setActiveDrawer] = useState<'highlights' | 'bookmarks' | null>(
     initialDrawerOpen ? 'highlights' : null,
   );
@@ -216,11 +246,21 @@ export function ReaderView({
 
   useEffect(() => {
     highlighterModeRef.current = highlighterMode;
-    if (!highlighterMode) {
+    if (highlighterMode) {
+      brushToolRef.current = 'brush';
+      setBrushTool('brush');
+    } else {
       drawStateRef.current = null;
+      brushDragRef.current = null;
       setDrawState(null);
+      setActiveBrushTick(0);
     }
   }, [highlighterMode]);
+
+  useEffect(() => {
+    brushToolRef.current = brushTool;
+    saveStoredBrushTool(brushTool);
+  }, [brushTool]);
 
   useEffect(() => {
     activeHighlightColorRef.current = activeHighlightColor;
@@ -228,13 +268,22 @@ export function ReaderView({
   }, [activeHighlightColor]);
 
   useEffect(() => {
+    highlightsRef.current = highlights;
+    if (highlightsLoadedRef.current) {
+      saveHighlightsToLocalStorage(book.id, highlights);
+    }
+  }, [book.id, highlights]);
+
+  useEffect(() => {
     return () => {
       if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
     };
   }, []);
 
-  const showHighlightToast = useCallback((color: HighlightColor) => {
-    setHighlightToast(`${getHighlightColorLabel(color)} ile çizildi`);
+  const showHighlightToast = useCallback((color: HighlightColor | 'erased') => {
+    setHighlightToast(
+      color === 'erased' ? 'Boya silindi' : `${getHighlightColorLabel(color)} ile boyandı`,
+    );
     if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
     highlightToastTimerRef.current = window.setTimeout(() => setHighlightToast(null), 1500);
   }, []);
@@ -251,14 +300,26 @@ export function ReaderView({
 
   useEffect(() => {
     let active = true;
+    highlightsLoadedRef.current = false;
     async function loadData() {
       try {
-        const [storedHls, storedBms] = await Promise.all([
+        const [storedDbHls, storedBms] = await Promise.all([
           getHighlightsByBook(book.id),
           getBookBookmarks(book.id),
         ]);
         if (active) {
-          setHighlights(storedHls);
+          const localHls = loadHighlightsFromLocalStorage(book.id);
+          const merged = mergeHighlightsById(localHls, storedDbHls);
+          saveHighlightsToLocalStorage(book.id, merged);
+          const dbIds = new Set(storedDbHls.map((h) => h.id));
+          for (const h of merged) {
+            if (!dbIds.has(h.id)) {
+              void saveHighlight(h).catch(() => {});
+            }
+          }
+          highlightsLoadedRef.current = true;
+          highlightsRef.current = merged;
+          setHighlights(merged);
           setBookmarks(storedBms);
         }
       } catch {}
@@ -357,6 +418,7 @@ export function ReaderView({
       renderTaskRef.current?.cancel();
       secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
+      secondTextLayerTaskRef.current?.cancel();
       pdfDocRef.current?.destroy().catch(() => {});
     };
   }, [book.id]);
@@ -395,6 +457,7 @@ export function ReaderView({
       renderTaskRef.current?.cancel();
       secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
+      secondTextLayerTaskRef.current?.cancel();
       setIsRenderingPage(true);
 
       try {
@@ -460,8 +523,9 @@ export function ReaderView({
         }
         page.cleanup?.();
 
-        // Render right-hand facing page in double-column open-book mode
+        // Render right-hand facing page + its text layer in double-column open-book mode
         const secondCanvas = secondCanvasRef.current;
+        const secondTextLayerEl = secondTextLayerRef.current;
         if (spreadActive && secondCanvas) {
           try {
             const page2 = await pdfDoc!.getPage(currentPage + 1);
@@ -488,6 +552,25 @@ export function ReaderView({
                 secondRenderTaskRef.current = task2;
                 await task2.promise;
               }
+
+              if (!cancelled && secondTextLayerEl) {
+                secondTextLayerEl.innerHTML = '';
+                secondTextLayerEl.style.setProperty('--scale-factor', String(cssVp2.scale));
+                secondTextLayerEl.style.width = `${cssW2}px`;
+                secondTextLayerEl.style.height = `${cssH2}px`;
+                const textContent2 = await page2.getTextContent();
+                if (!cancelled && typeof pdfjsLib.renderTextLayer === 'function') {
+                  const textTask2 = pdfjsLib.renderTextLayer({
+                    textContentSource: textContent2,
+                    textContent: textContent2,
+                    container: secondTextLayerEl,
+                    viewport: cssVp2,
+                    textDivs: [],
+                  });
+                  secondTextLayerTaskRef.current = textTask2;
+                  await textTask2.promise.catch(() => {});
+                }
+              }
               page2.cleanup?.();
             }
           } catch {}
@@ -506,6 +589,7 @@ export function ReaderView({
       renderTaskRef.current?.cancel();
       secondRenderTaskRef.current?.cancel();
       textLayerTaskRef.current?.cancel();
+      secondTextLayerTaskRef.current?.cancel();
     };
   }, [currentPage, zoom, isLoadingDoc, containerSize, isDoubleColumnActive, layoutSettings.flowMode, totalPages, showMarginOrnaments]);
 
@@ -839,18 +923,136 @@ export function ReaderView({
   const handleUndoLastHighlight = useCallback(() => {
     if (undoHighlightIds.length === 0) return;
     const latestId = undoHighlightIds[undoHighlightIds.length - 1];
+    const latestItem = highlightsRef.current.find((h) => h.id === latestId);
+    if (latestItem?.strokeId) {
+      const batchIds = new Set(
+        highlightsRef.current
+          .filter((h) => h.strokeId === latestItem.strokeId)
+          .map((h) => h.id),
+      );
+      setHighlights((prev) => prev.filter((h) => !batchIds.has(h.id)));
+      setUndoHighlightIds((prev) => prev.filter((x) => !batchIds.has(x)));
+      batchIds.forEach((id) => {
+        void deleteHighlight(id).catch(() => {});
+      });
+      return;
+    }
     void handleDeleteHighlight(latestId);
   }, [handleDeleteHighlight, undoHighlightIds]);
 
-  // Helper to resolve which page frame element belongs to a given pageNumber
   const getPageFrameEl = useCallback(
     (pageNumber: number) =>
       pageNumber === currentPage + 1 ? secondPageFrameRef.current : pageFrameRef.current,
     [currentPage],
   );
 
-  // Direct swipe-to-highlight handlers (works effortlessly on text, scanned, and double-column PDFs)
-  const finishDraw = useCallback(
+  const getPageTextLayerEl = useCallback(
+    (pageNumber: number) =>
+      pageNumber === currentPage + 1 ? secondTextLayerRef.current : textLayerRef.current,
+    [currentPage],
+  );
+
+  const eraseHighlightAtClientPoint = useCallback(
+    (pageNumber: number, clientX: number, clientY: number): boolean => {
+      const pageEl = getPageFrameEl(pageNumber);
+      if (!pageEl) return false;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return false;
+      const relX = (clientX - pageRect.left) / pageRect.width;
+      const relY = (clientY - pageRect.top) / pageRect.height;
+
+      const hits = highlightsRef.current.filter(
+        (hl) =>
+          hl.page === pageNumber &&
+          hl.rects.some(
+            (r) =>
+              relX >= r.x - 0.008 &&
+              relX <= r.x + r.w + 0.008 &&
+              relY >= r.y - 0.008 &&
+              relY <= r.y + r.h + 0.008,
+          ),
+      );
+      if (hits.length === 0) return false;
+      const hitIds = new Set(hits.map((h) => h.id));
+      setHighlights((prev) => prev.filter((h) => !hitIds.has(h.id)));
+      setUndoHighlightIds((prev) => prev.filter((id) => !hitIds.has(id)));
+      if (palette?.mode === 'edit' && palette.highlightId && hitIds.has(palette.highlightId)) {
+        setPalette(null);
+      }
+      hits.forEach((h) => {
+        void deleteHighlight(h.id).catch(() => {});
+      });
+      return true;
+    },
+    [getPageFrameEl, palette],
+  );
+
+  const paintPdfWordAtClientPoint = useCallback(
+    (
+      pageNumber: number,
+      clientX: number,
+      clientY: number,
+      strokeId: string,
+      paintedKeys: Set<string>,
+    ): {hasTextLayer: boolean; painted: boolean} => {
+      const pageEl = getPageFrameEl(pageNumber);
+      const textLayerEl = getPageTextLayerEl(pageNumber);
+      if (!pageEl) return {hasTextLayer: false, painted: false};
+      const pageRect = pageEl.getBoundingClientRect();
+      const res = resolvePdfWordAtPoint(textLayerEl, pageNumber, pageRect, clientX, clientY);
+      if (!res.hasTextLayer) return {hasTextLayer: false, painted: false};
+      if (!res.hit) return {hasTextLayer: true, painted: false};
+
+      if (paintedKeys.has(res.hit.key)) return {hasTextLayer: true, painted: false};
+      paintedKeys.add(res.hit.key);
+
+      const chosenColor = activeHighlightColorRef.current;
+      const cx = res.hit.rect.x + res.hit.rect.w / 2;
+      const cy = res.hit.rect.y + res.hit.rect.h / 2;
+      const existing = highlightsRef.current.find(
+        (hl) =>
+          hl.page === pageNumber &&
+          ((typeof hl.wordIndex === 'number' &&
+            hl.wordIndex === res.hit!.wordIndex &&
+            hl.text === res.hit!.text) ||
+            hl.rects.some(
+              (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
+            )),
+      );
+
+      if (existing) {
+        if (existing.color !== chosenColor) {
+          setHighlights((prev) =>
+            prev.map((h) => (h.id === existing.id ? {...h, color: chosenColor} : h)),
+          );
+          void updateHighlightColor(existing.id, chosenColor).catch(() => {});
+          return {hasTextLayer: true, painted: true};
+        }
+        return {hasTextLayer: true, painted: false};
+      }
+
+      const hl: BookHighlight = {
+        id: generateHighlightId(),
+        bookId: book.id,
+        page: pageNumber,
+        wordIndex: res.hit.wordIndex,
+        strokeId,
+        text: res.hit.text,
+        color: chosenColor,
+        rects: [res.hit.rect],
+        createdAt: Date.now(),
+      };
+      setHighlights((prev) => sortHighlights([...prev, hl]));
+      setUndoHighlightIds((prev) => [...prev, hl.id]);
+      setPalette(null);
+      void saveHighlight(hl).catch(() => {});
+      return {hasTextLayer: true, painted: true};
+    },
+    [book.id, getPageFrameEl, getPageTextLayerEl],
+  );
+
+  // Scanned-PDF fallback freehand strip highlight when a page has zero text spans
+  const finishScannedDraw = useCallback(
     (clientX: number, clientY: number) => {
       const active = drawStateRef.current;
       if (!active) return;
@@ -868,7 +1070,6 @@ export function ReaderView({
       const targetHighlights =
         active.pageNumber === currentPage + 1 ? secondPageHighlights : currentPageHighlights;
 
-      // Short tap: let user tap an existing highlight to recolor/delete it
       if (dxPx < 4 && dyPx < 4) {
         const hit = targetHighlights.find((hl) =>
           hl.rects.some(
@@ -907,71 +1108,15 @@ export function ReaderView({
       const height = rawH < minStripH ? minStripH : rawH;
       const width = Math.max(0.02, rawRight - rawLeft);
 
-      const drawAbsLeft = pageRect.left + rawLeft * pageRect.width;
-      const drawAbsRight = pageRect.left + (rawLeft + width) * pageRect.width;
-      const drawAbsTop = pageRect.top + top * pageRect.height;
-      const drawAbsBottom = pageRect.top + (top + height) * pageRect.height;
-
-      // Try snapping to intersecting text-layer spans on the primary left page
-      let extractedText = '';
-      const snappedRects: HighlightRect[] = [];
-      const textLayerEl = active.pageNumber === currentPage ? textLayerRef.current : null;
-      if (textLayerEl) {
-        const spans = Array.from(textLayerEl.querySelectorAll('span'));
-        const matched: Array<{text: string; rect: DOMRect}> = [];
-        for (const span of spans) {
-          const txt = span.textContent?.trim();
-          if (!txt) continue;
-          const sr = span.getBoundingClientRect();
-          if (sr.width <= 0 || sr.height <= 0) continue;
-          const overlapX = Math.min(drawAbsRight, sr.right) - Math.max(drawAbsLeft, sr.left);
-          const overlapY = Math.min(drawAbsBottom, sr.bottom) - Math.max(drawAbsTop, sr.top);
-          if (overlapX > 2 && overlapY > Math.min(sr.height * 0.25, 4)) {
-            matched.push({text: txt, rect: sr});
-          }
-        }
-        if (matched.length > 0) {
-          extractedText = matched.map((m) => m.text).join(' ').replace(/\s+/g, ' ').trim();
-          const lines: Array<{top: number; bottom: number; left: number; right: number}> = [];
-          for (const {rect: sr} of matched) {
-            const clampedL = Math.max(drawAbsLeft, sr.left);
-            const clampedR = Math.min(drawAbsRight, sr.right);
-            if (clampedR <= clampedL) continue;
-            const midY = (sr.top + sr.bottom) / 2;
-            const line = lines.find((l) => midY >= l.top - 4 && midY <= l.bottom + 4);
-            if (line) {
-              line.top = Math.min(line.top, sr.top);
-              line.bottom = Math.max(line.bottom, sr.bottom);
-              line.left = Math.min(line.left, clampedL);
-              line.right = Math.max(line.right, clampedR);
-            } else {
-              lines.push({top: sr.top, bottom: sr.bottom, left: clampedL, right: clampedR});
-            }
-          }
-          for (const line of lines) {
-            snappedRects.push({
-              x: Math.max(0, (line.left - pageRect.left) / pageRect.width),
-              y: Math.max(0, (line.top - pageRect.top) / pageRect.height),
-              w: Math.max(0.01, (line.right - line.left) / pageRect.width),
-              h: Math.max(0.014, (line.bottom - line.top) / pageRect.height),
-            });
-          }
-        }
-      }
-
-      const finalRects: HighlightRect[] =
-        snappedRects.length > 0
-          ? snappedRects
-          : [{x: rawLeft, y: top, w: Math.min(1 - rawLeft, width), h: Math.min(1 - top, height)}];
-
       const chosenColor = activeHighlightColorRef.current;
       const hl: BookHighlight = {
         id: generateHighlightId(),
         bookId: book.id,
         page: active.pageNumber,
-        text: extractedText || 'Çizili bölüm',
+        strokeId: generateHighlightId(),
+        text: 'Çizili bölüm',
         color: chosenColor,
-        rects: finalRects,
+        rects: [{x: rawLeft, y: top, w: Math.min(1 - rawLeft, width), h: Math.min(1 - top, height)}],
         createdAt: Date.now(),
       };
       setHighlights((prev) => sortHighlights([...prev, hl]));
@@ -992,28 +1137,234 @@ export function ReaderView({
     ],
   );
 
-  const isDrawing = drawState !== null;
+  const beginStrokeOnPage = useCallback(
+    (pageNumber: number, clientX: number, clientY: number, pointerId: number) => {
+      const pageEl = getPageFrameEl(pageNumber);
+      if (!pageEl) return;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
+      setIsAaOpen(false);
+      setPalette(null);
+
+      if (brushToolRef.current === 'eraser') {
+        const erasedAny = eraseHighlightAtClientPoint(pageNumber, clientX, clientY);
+        brushDragRef.current = {
+          pageNumber,
+          pointerId,
+          strokeId: generateHighlightId(),
+          startClientX: clientX,
+          startClientY: clientY,
+          lastClientX: clientX,
+          lastClientY: clientY,
+          moved: false,
+          paintedKeys: new Set(),
+          paintedAny: false,
+          erasedAny,
+        };
+        return;
+      }
+
+      const relX = (clientX - pageRect.left) / pageRect.width;
+      const relY = (clientY - pageRect.top) / pageRect.height;
+      const hitExisting = highlightsRef.current.some(
+        (hl) =>
+          hl.page === pageNumber &&
+          hl.rects.some(
+            (r) =>
+              relX >= r.x - 0.004 &&
+              relX <= r.x + r.w + 0.004 &&
+              relY >= r.y - 0.004 &&
+              relY <= r.y + r.h + 0.004,
+          ),
+      );
+
+      const strokeId = generateHighlightId();
+      const paintedKeys = new Set<string>();
+      const textLayerEl = getPageTextLayerEl(pageNumber);
+      const hasSpans = (textLayerEl?.querySelectorAll('span').length ?? 0) > 0;
+
+      if (!hasSpans) {
+        const nx = Math.max(0, Math.min(1, relX));
+        const ny = Math.max(0, Math.min(1, relY));
+        const next = {pageNumber, startX: nx, startY: ny, currX: nx, currY: ny, pointerId};
+        drawStateRef.current = next;
+        setDrawState(next);
+        return;
+      }
+
+      const res = hitExisting
+        ? {hasTextLayer: true, painted: false}
+        : paintPdfWordAtClientPoint(pageNumber, clientX, clientY, strokeId, paintedKeys);
+
+      brushDragRef.current = {
+        pageNumber,
+        pointerId,
+        strokeId,
+        startClientX: clientX,
+        startClientY: clientY,
+        lastClientX: clientX,
+        lastClientY: clientY,
+        moved: false,
+        paintedKeys,
+        paintedAny: res.painted,
+        erasedAny: false,
+      };
+    },
+    [eraseHighlightAtClientPoint, getPageFrameEl, getPageTextLayerEl, paintPdfWordAtClientPoint],
+  );
+
+  const moveBrushStroke = useCallback(
+    (clientX: number, clientY: number) => {
+      const brush = brushDragRef.current;
+      if (brush) {
+        if (
+          Math.abs(clientX - brush.startClientX) > 4 ||
+          Math.abs(clientY - brush.startClientY) > 4
+        ) {
+          brush.moved = true;
+        }
+        const pts = sampleLinePoints(brush.lastClientX, brush.lastClientY, clientX, clientY, 10);
+        brush.lastClientX = clientX;
+        brush.lastClientY = clientY;
+        if (brushToolRef.current === 'eraser') {
+          pts.forEach((pt) => {
+            if (eraseHighlightAtClientPoint(brush.pageNumber, pt.x, pt.y)) {
+              brush.erasedAny = true;
+            }
+          });
+        } else {
+          pts.forEach((pt) => {
+            const res = paintPdfWordAtClientPoint(
+              brush.pageNumber,
+              pt.x,
+              pt.y,
+              brush.strokeId,
+              brush.paintedKeys,
+            );
+            if (res.painted) brush.paintedAny = true;
+          });
+        }
+        return;
+      }
+
+      const active = drawStateRef.current;
+      if (!active) return;
+      const pageEl = getPageFrameEl(active.pageNumber);
+      if (!pageEl) return;
+      const rect = pageEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
+      const next = {...active, currX: nx, currY: ny};
+      drawStateRef.current = next;
+      setDrawState(next);
+    },
+    [eraseHighlightAtClientPoint, getPageFrameEl, paintPdfWordAtClientPoint],
+  );
+
+  const endBrushStroke = useCallback(
+    (clientX: number, clientY: number) => {
+      const brush = brushDragRef.current;
+      if (brush) {
+        brushDragRef.current = null;
+        if (brushToolRef.current === 'eraser') {
+          if (!brush.moved && eraseHighlightAtClientPoint(brush.pageNumber, clientX, clientY)) {
+            brush.erasedAny = true;
+          }
+          if (brush.erasedAny) showHighlightToast('erased');
+          return;
+        }
+
+        if (!brush.moved && !brush.paintedAny) {
+          const pageEl = getPageFrameEl(brush.pageNumber);
+          if (pageEl) {
+            const pageRect = pageEl.getBoundingClientRect();
+            const relX = (clientX - pageRect.left) / pageRect.width;
+            const relY = (clientY - pageRect.top) / pageRect.height;
+            const hit = highlightsRef.current.find(
+              (hl) =>
+                hl.page === brush.pageNumber &&
+                hl.rects.some(
+                  (r) =>
+                    relX >= r.x - 0.008 &&
+                    relX <= r.x + r.w + 0.008 &&
+                    relY >= r.y - 0.008 &&
+                    relY <= r.y + r.h + 0.008,
+                ),
+            );
+            if (hit) {
+              if (hit.color !== activeHighlightColorRef.current) {
+                const chosenColor = activeHighlightColorRef.current;
+                setHighlights((prev) =>
+                  prev.map((h) => (h.id === hit.id ? {...h, color: chosenColor} : h)),
+                );
+                void updateHighlightColor(hit.id, chosenColor).catch(() => {});
+                showHighlightToast(chosenColor);
+                return;
+              }
+              const anchorRect = new DOMRect(clientX - 2, clientY - 10, 4, 20);
+              const pos = computePalettePosition(anchorRect);
+              setPalette({
+                mode: 'edit',
+                x: pos.x,
+                y: pos.y,
+                placement: pos.placement,
+                highlightId: hit.id,
+                activeColor: hit.color,
+              });
+              return;
+            }
+          }
+          const tapRes = paintPdfWordAtClientPoint(
+            brush.pageNumber,
+            clientX,
+            clientY,
+            brush.strokeId,
+            brush.paintedKeys,
+          );
+          if (tapRes.painted) {
+            showHighlightToast(activeHighlightColorRef.current);
+          }
+        } else if (brush.paintedAny) {
+          showHighlightToast(activeHighlightColorRef.current);
+        }
+        return;
+      }
+
+      if (drawStateRef.current) {
+        finishScannedDraw(clientX, clientY);
+      }
+    },
+    [
+      computePalettePosition,
+      eraseHighlightAtClientPoint,
+      finishScannedDraw,
+      getPageFrameEl,
+      paintPdfWordAtClientPoint,
+      showHighlightToast,
+    ],
+  );
+
+  const isDrawing = drawState !== null || activeBrushTick > 0;
 
   // Global listeners attached once per drag (never torn down mid-stroke)
   useEffect(() => {
     if (!isDrawing) return;
     const onWinMove = (e: PointerEvent) => {
-      const active = drawStateRef.current;
-      if (!active || active.pointerId !== e.pointerId) return;
-      const pageEl = getPageFrameEl(active.pageNumber);
-      if (!pageEl) return;
-      const rect = pageEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      const next = {...active, currX: nx, currY: ny};
-      drawStateRef.current = next;
-      setDrawState(next);
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((brush && brush.pointerId === e.pointerId) || (scanned && scanned.pointerId === e.pointerId)) {
+        moveBrushStroke(e.clientX, e.clientY);
+      }
     };
     const onWinUp = (e: PointerEvent) => {
-      const active = drawStateRef.current;
-      if (!active || active.pointerId !== e.pointerId) return;
-      finishDraw(e.clientX, e.clientY);
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((brush && brush.pointerId === e.pointerId) || (scanned && scanned.pointerId === e.pointerId)) {
+        endBrushStroke(e.clientX, e.clientY);
+        setActiveBrushTick(0);
+      }
     };
     window.addEventListener('pointermove', onWinMove, {passive: true});
     window.addEventListener('pointerup', onWinUp);
@@ -1023,7 +1374,7 @@ export function ReaderView({
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
     };
-  }, [finishDraw, getPageFrameEl, isDrawing]);
+  }, [endBrushStroke, isDrawing, moveBrushStroke]);
 
   // Block native touch scroll/callout on PDF draw frames when Pen Mode is ON (critical for iPadOS Safari)
   useEffect(() => {
@@ -1035,55 +1386,34 @@ export function ReaderView({
 
     const handleTouchMove = (e: globalThis.TouchEvent) => {
       if (!highlighterModeRef.current) return;
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((!brush || brush.pointerId !== -1) && (!scanned || scanned.pointerId !== -1)) return;
       e.preventDefault();
       e.stopPropagation();
-      const active = drawStateRef.current;
-      if (!active) return;
       const touch = e.touches[0];
-      const pageEl = getPageFrameEl(active.pageNumber);
-      if (!touch || !pageEl) return;
-      const rect = pageEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
-      const next = {...active, currX: nx, currY: ny};
-      drawStateRef.current = next;
-      setDrawState(next);
+      if (!touch) return;
+      moveBrushStroke(touch.clientX, touch.clientY);
     };
 
     const handleTouchEnd = (e: globalThis.TouchEvent) => {
       if (!highlighterModeRef.current) return;
-      const active = drawStateRef.current;
-      if (!active) return;
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((!brush || brush.pointerId !== -1) && (!scanned || scanned.pointerId !== -1)) return;
       const touch = e.changedTouches[0];
       e.preventDefault();
       e.stopPropagation();
-      finishDraw(touch?.clientX ?? 0, touch?.clientY ?? 0);
+      endBrushStroke(touch?.clientX ?? 0, touch?.clientY ?? 0);
     };
 
     const onFrameTouchStart = (pageNum: number) => (e: globalThis.TouchEvent) => {
       if (!highlighterModeRef.current || e.touches.length !== 1) return;
-      const pageEl = getPageFrameEl(pageNum);
-      if (!pageEl) return;
       e.preventDefault();
       e.stopPropagation();
-      setIsAaOpen(false);
-      if (!drawStateRef.current) {
-        const rect = pageEl.getBoundingClientRect();
-        if (rect.width <= 0 || rect.height <= 0) return;
-        const touch = e.touches[0];
-        const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
-        const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
-        const next = {
-          pageNumber: pageNum,
-          startX: nx,
-          startY: ny,
-          currX: nx,
-          currY: ny,
-          pointerId: -1,
-        };
-        drawStateRef.current = next;
-        setDrawState(next);
+      const touch = e.touches[0];
+      if (!brushDragRef.current && !drawStateRef.current) {
+        beginStrokeOnPage(pageNum, touch.clientX, touch.clientY, -1);
       }
     };
 
@@ -1101,42 +1431,44 @@ export function ReaderView({
       window.removeEventListener('touchend', handleTouchEnd, {capture: true});
       window.removeEventListener('touchcancel', handleTouchEnd, {capture: true});
     };
-  }, [currentPage, finishDraw, getPageFrameEl, highlighterMode, layoutSettings.flowMode, showRightSpreadPage]);
+  }, [
+    beginStrokeOnPage,
+    currentPage,
+    endBrushStroke,
+    highlighterMode,
+    layoutSettings.flowMode,
+    moveBrushStroke,
+    showRightSpreadPage,
+  ]);
 
   const startDrawOnPage = useCallback(
     (pageNumber: number, e: ReactPointerEvent<HTMLDivElement>) => {
       if (!highlighterModeRef.current) return;
       if (e.pointerType === 'touch') return;
       if (e.button !== 0 && e.pointerType === 'mouse') return;
-      const pageEl = getPageFrameEl(pageNumber);
-      if (!pageEl) return;
-      setIsAaOpen(false);
       e.preventDefault();
       e.stopPropagation();
-      const rect = pageEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-      const next = {
-        pageNumber,
-        startX: nx,
-        startY: ny,
-        currX: nx,
-        currY: ny,
-        pointerId: e.pointerId,
-      };
-      drawStateRef.current = next;
-      setDrawState(next);
+      beginStrokeOnPage(pageNumber, e.clientX, e.clientY, e.pointerId);
+      setActiveBrushTick((t) => t + 1);
     },
-    [getPageFrameEl],
+    [beginStrokeOnPage],
   );
 
   const handleContinuousCreateHighlight = useCallback(
-    (pageNumber: number, text: string, rects: HighlightRect[], color: HighlightColor) => {
+    (
+      pageNumber: number,
+      text: string,
+      rects: HighlightRect[],
+      color: HighlightColor,
+      wordIndex?: number,
+      strokeId?: string,
+    ) => {
       const hl: BookHighlight = {
         id: generateHighlightId(),
         bookId: book.id,
         page: pageNumber,
+        wordIndex,
+        strokeId,
         text,
         color,
         rects,
@@ -1149,6 +1481,25 @@ export function ReaderView({
       void saveHighlight(hl).catch(() => {});
     },
     [book.id, showHighlightToast],
+  );
+
+  const handleContinuousRecolorHighlight = useCallback(
+    (id: string, color: HighlightColor) => {
+      setHighlights((prev) => prev.map((h) => (h.id === id ? {...h, color} : h)));
+      showHighlightToast(color);
+      void updateHighlightColor(id, color).catch(() => {});
+    },
+    [showHighlightToast],
+  );
+
+  const handleContinuousEraseHighlight = useCallback(
+    (id: string) => {
+      setHighlights((prev) => prev.filter((h) => h.id !== id));
+      setUndoHighlightIds((prev) => prev.filter((x) => x !== id));
+      showHighlightToast('erased');
+      void deleteHighlight(id).catch(() => {});
+    },
+    [showHighlightToast],
   );
 
   const handleContinuousTapHighlight = useCallback(
@@ -1295,33 +1646,73 @@ export function ReaderView({
               <Bookmark className="w-5 h-5 fill-current" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setHighlighterMode((v) => !v);
-                setPalette(null);
-              }}
-              aria-pressed={highlighterMode}
-              aria-label="Fosforlu Kalem Modu"
-              title={
-                highlighterMode
-                  ? 'Fosforlu Kalem Modunu Kapat'
-                  : 'Fosforlu Kalem (Seçilen metni tek hamlede çiz)'
-              }
-              className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                highlighterMode
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
-                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              <Highlighter className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Kalem</span>
-              <span
-                aria-hidden="true"
-                className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
-                style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
-              />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setHighlighterMode((v) => !v);
+                  setPalette(null);
+                }}
+                aria-pressed={highlighterMode}
+                aria-label="Fosforlu Kalem Modu"
+                title={
+                  highlighterMode
+                    ? 'Fosforlu Kalem Modunu Kapat'
+                    : 'Fosforlu Kalem Modunu Aç (Kelimeye dokun veya sürükle)'
+                }
+                className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  highlighterMode
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-sm'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <Highlighter className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Kalem</span>
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
+                  style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
+                />
+              </button>
+
+              {highlighterMode && (
+                <div className="hidden md:flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                  {QUICK_BRUSH_COLORS.map((c) => {
+                    const selected = brushTool === 'brush' && activeHighlightColor === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveHighlightColor(c.id);
+                          setBrushTool('brush');
+                        }}
+                        title={c.label}
+                        aria-label={`${c.label} fırça`}
+                        className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                          selected ? 'scale-115 ring-2 ring-[var(--accent)]' : 'opacity-85 hover:opacity-100'
+                        }`}
+                        style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
+                      />
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setBrushTool((t) => (t === 'eraser' ? 'brush' : 'eraser'))}
+                    aria-pressed={brushTool === 'eraser'}
+                    title="Silgi modu"
+                    aria-label="Silgi modu"
+                    className={`p-1 rounded-md cursor-pointer transition-colors ${
+                      brushTool === 'eraser'
+                        ? 'bg-[var(--danger)] text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <Eraser className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -1418,9 +1809,12 @@ export function ReaderView({
             fullScreen={!showMarginOrnaments}
             highlights={highlights}
             highlighterMode={highlighterMode}
+            brushTool={brushTool}
             activeHighlightColor={activeHighlightColor}
             pulsedHighlightId={pulsedHighlightId}
             onCreateHighlight={handleContinuousCreateHighlight}
+            onRecolorHighlight={handleContinuousRecolorHighlight}
+            onEraseHighlight={handleContinuousEraseHighlight}
             onTapHighlight={handleContinuousTapHighlight}
             onActivePageChange={handleScrolledPageChange}
             onToggleChrome={() => setShowChrome((v) => !v)}
@@ -1512,15 +1906,19 @@ export function ReaderView({
 
                 <div ref={textLayerRef} className="reader-text-layer textLayer" />
 
-                {/* Direct swipe-to-highlight overlay (active only in Fosforlu Kalem Modu) */}
+                {/* Direct brush/eraser overlay (active only in Fosforlu Kalem Modu) */}
                 {highlighterMode && (
                   <div
+                    data-brush-overlay="true"
                     role="presentation"
                     aria-label="Fosforlu kalem çizim alanı"
                     onPointerDown={(e) => startDrawOnPage(currentPage, e)}
                     onClick={(e) => e.stopPropagation()}
-                    className="absolute inset-0 z-10 touch-none cursor-crosshair"
-                    style={{backgroundColor: 'rgba(255, 255, 255, 0.002)'}}
+                    className="absolute inset-0 z-10 touch-none"
+                    style={{
+                      backgroundColor: 'rgba(255, 255, 255, 0.002)',
+                      cursor: getHighlighterCursorCss(brushTool, activeHighlightColor),
+                    }}
                   >
                     {drawState && drawState.pageNumber === currentPage && (() => {
                       const left = Math.min(drawState.startX, drawState.currX);
@@ -1541,7 +1939,7 @@ export function ReaderView({
                             width: `${Math.max(0.015, right - left) * 100}%`,
                             height: `${height * 100}%`,
                             backgroundColor: getHighlightSwatch(activeHighlightColor),
-                            opacity: isDarkTheme && canApplyThemeFilter ? 0.5 : 0.45,
+                            opacity: isDarkTheme && canApplyThemeFilter ? 0.42 : 0.45,
                             mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
                           }}
                         />
@@ -1626,14 +2024,20 @@ export function ReaderView({
                         ));
                       })}
                     </div>
+                    <div ref={secondTextLayerRef} className="reader-text-layer textLayer" />
+
                     {highlighterMode && (
                       <div
+                        data-brush-overlay="true"
                         role="presentation"
                         aria-label="Sağ sayfa fosforlu kalem çizim alanı"
                         onPointerDown={(e) => startDrawOnPage(currentPage + 1, e)}
                         onClick={(e) => e.stopPropagation()}
-                        className="absolute inset-0 z-10 touch-none cursor-crosshair"
-                        style={{backgroundColor: 'rgba(255, 255, 255, 0.002)'}}
+                        className="absolute inset-0 z-10 touch-none"
+                        style={{
+                          backgroundColor: 'rgba(255, 255, 255, 0.002)',
+                          cursor: getHighlighterCursorCss(brushTool, activeHighlightColor),
+                        }}
                       >
                         {drawState && drawState.pageNumber === currentPage + 1 && (() => {
                           const left = Math.min(drawState.startX, drawState.currX);
@@ -1654,7 +2058,7 @@ export function ReaderView({
                                 width: `${Math.max(0.015, right - left) * 100}%`,
                                 height: `${height * 100}%`,
                                 backgroundColor: getHighlightSwatch(activeHighlightColor),
-                                opacity: isDarkTheme && canApplyThemeFilter ? 0.5 : 0.45,
+                                opacity: isDarkTheme && canApplyThemeFilter ? 0.42 : 0.45,
                                 mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
                               }}
                             />
@@ -1744,13 +2148,14 @@ export function ReaderView({
       {!docError && !isLoadingDoc && (
         <HighlighterPenBar
           active={highlighterMode}
+          activeTool={brushTool}
+          onSelectTool={setBrushTool}
           activeColor={activeHighlightColor}
           onSelectColor={setActiveHighlightColor}
           onUndo={handleUndoLastHighlight}
           canUndo={undoHighlightIds.length > 0}
           onClose={() => setHighlighterMode(false)}
           lastSavedLabel={highlightToast}
-          hintText="Satırın üzerinden sürükleyerek çizin"
         />
       )}
 

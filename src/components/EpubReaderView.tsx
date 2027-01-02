@@ -8,6 +8,7 @@ import {
   Bookmark,
   ChevronLeft,
   ChevronRight,
+  Eraser,
   Eye,
   EyeOff,
   Highlighter,
@@ -34,12 +35,11 @@ import {getEpubLib} from '../lib/epub';
 import {
   clearPenPreviewRects,
   ensureEpubHighlightStyles,
+  eraseMarksAtPoint,
   paintHighlightFromRange,
   paintStoredHighlightInIframe,
   removeHighlightFromIframe,
-  renderPenPreviewRects,
-  resolveRangeFromPenSwipe,
-  resolveSentenceRangeFromTap,
+  resolveWordAtPoint,
   updateHighlightColorInIframe,
 } from '../lib/epubHighlightDom';
 import {
@@ -62,18 +62,33 @@ import {
 import {
   generateHighlightId,
   getHighlightColorLabel,
+  getHighlighterCursorCss,
   getHighlightSwatch,
+  getStoredBrushTool,
   getStoredHighlightColor,
   HIGHLIGHT_COLORS,
+  loadHighlightsFromLocalStorage,
+  mergeHighlightsById,
+  QUICK_BRUSH_COLORS,
+  saveHighlightsToLocalStorage,
+  saveStoredBrushTool,
   saveStoredHighlightColor,
 } from '../lib/highlights';
+import {sampleLinePoints} from '../lib/pdfWordBrush';
 import {
   getStoredReaderLayout,
   resolveEffectiveColumnMode,
   saveReaderLayout,
   type ReaderLayoutSettings,
 } from '../lib/readerLayoutSettings';
-import type {BookBookmark, BookHighlight, BookMeta, HighlightColor, ThemeMode} from '../types';
+import type {
+  BookBookmark,
+  BookHighlight,
+  BookMeta,
+  BrushToolMode,
+  HighlightColor,
+  ThemeMode,
+} from '../types';
 import {HighlighterPenBar} from './HighlighterPenBar';
 import {emitLumosSpark} from './LumosTouchSpark';
 import {ReaderEdgeControls} from './ReaderEdgeControls';
@@ -215,6 +230,7 @@ export function EpubReaderView({
   const [toc, setToc] = useState<Array<{label: string; href: string}>>([]);
   const [selectionPopup, setSelectionPopup] = useState<SelectionPopupState | null>(null);
   const [highlighterMode, setHighlighterMode] = useState(false);
+  const [brushTool, setBrushTool] = useState<BrushToolMode>(getStoredBrushTool);
   const [activeHighlightColor, setActiveHighlightColor] = useState<HighlightColor>(
     getStoredHighlightColor,
   );
@@ -228,31 +244,83 @@ export function EpubReaderView({
   } | null>(null);
   const highlightToastTimerRef = useRef<number | null>(null);
   const highlighterModeRef = useRef(false);
+  const brushToolRef = useRef<BrushToolMode>(brushTool);
   const activeHighlightColorRef = useRef<HighlightColor>(activeHighlightColor);
+  const highlightsLoadedRef = useRef(false);
   const lastSelectedAtRef = useRef(0);
   const pendingSelectionRangeRef = useRef<{doc: Document; range: Range} | null>(null);
 
+  const syncIframeBrushStyles = useCallback(
+    (doc: Document | undefined) => {
+      if (!doc) return;
+      const modeVal = highlighterModeRef.current ? 'on' : 'off';
+      const toolVal = brushToolRef.current;
+      if (doc.documentElement) {
+        doc.documentElement.dataset.highlighterMode = modeVal;
+        doc.documentElement.dataset.highlighterTool = toolVal;
+      }
+      if (doc.body) {
+        doc.body.dataset.highlighterMode = modeVal;
+        doc.body.dataset.highlighterTool = toolVal;
+      }
+      const cursorStyle = doc.getElementById('sayfa-brush-cursor-dynamic') as HTMLStyleElement | null;
+      if (cursorStyle) {
+        const brushCursor = getHighlighterCursorCss('brush', activeHighlightColorRef.current);
+        const eraserCursor = getHighlighterCursorCss('eraser', activeHighlightColorRef.current);
+        cursorStyle.textContent = `
+          html[data-highlighter-mode="on"][data-highlighter-tool="brush"],
+          html[data-highlighter-mode="on"][data-highlighter-tool="brush"] *,
+          body[data-highlighter-mode="on"][data-highlighter-tool="brush"],
+          body[data-highlighter-mode="on"][data-highlighter-tool="brush"] * {
+            cursor: ${brushCursor} !important;
+          }
+          html[data-highlighter-mode="on"][data-highlighter-tool="eraser"],
+          html[data-highlighter-mode="on"][data-highlighter-tool="eraser"] *,
+          body[data-highlighter-mode="on"][data-highlighter-tool="eraser"],
+          body[data-highlighter-mode="on"][data-highlighter-tool="eraser"] * {
+            cursor: ${eraserCursor} !important;
+          }
+          body[data-highlighter-mode="on"] a,
+          body[data-highlighter-mode="on"] button {
+            cursor: pointer !important;
+          }
+        `;
+      }
+    },
+    [],
+  );
+
   useEffect(() => {
     highlighterModeRef.current = highlighterMode;
+    if (highlighterMode) {
+      brushToolRef.current = 'brush';
+      setBrushTool('brush');
+    }
     activeContentsRef.current.forEach((contents) => {
       const doc = contents?.document as Document | undefined;
       if (!doc) return;
-      if (doc.documentElement) {
-        doc.documentElement.dataset.highlighterMode = highlighterMode ? 'on' : 'off';
-      }
-      if (doc.body) {
-        doc.body.dataset.highlighterMode = highlighterMode ? 'on' : 'off';
-      }
+      syncIframeBrushStyles(doc);
       if (!highlighterMode) {
         clearPenPreviewRects(doc);
       }
     });
-  }, [highlighterMode]);
+  }, [highlighterMode, syncIframeBrushStyles]);
+
+  useEffect(() => {
+    brushToolRef.current = brushTool;
+    saveStoredBrushTool(brushTool);
+    activeContentsRef.current.forEach((contents) => {
+      syncIframeBrushStyles(contents?.document as Document | undefined);
+    });
+  }, [brushTool, syncIframeBrushStyles]);
 
   useEffect(() => {
     activeHighlightColorRef.current = activeHighlightColor;
     saveStoredHighlightColor(activeHighlightColor);
-  }, [activeHighlightColor]);
+    activeContentsRef.current.forEach((contents) => {
+      syncIframeBrushStyles(contents?.document as Document | undefined);
+    });
+  }, [activeHighlightColor, syncIframeBrushStyles]);
 
   useEffect(() => {
     return () => {
@@ -260,8 +328,10 @@ export function EpubReaderView({
     };
   }, []);
 
-  const showHighlightToast = useCallback((color: HighlightColor) => {
-    setHighlightToast(`${getHighlightColorLabel(color)} ile çizildi`);
+  const showHighlightToast = useCallback((color: HighlightColor | 'erased') => {
+    setHighlightToast(
+      color === 'erased' ? 'Boya silindi' : `${getHighlightColorLabel(color)} ile boyandı`,
+    );
     if (highlightToastTimerRef.current) window.clearTimeout(highlightToastTimerRef.current);
     highlightToastTimerRef.current = window.setTimeout(() => setHighlightToast(null), 1500);
   }, []);
@@ -424,9 +494,10 @@ export function EpubReaderView({
       setIsLoading(true);
       setLocationsReady(false);
       setError(null);
+      highlightsLoadedRef.current = false;
 
       try {
-        const [buffer, storedHighlights, storedBookmarks] = await Promise.all([
+        const [buffer, storedDbHighlights, storedBookmarks] = await Promise.all([
           getBookFile(book.id),
           getHighlightsByBook(book.id),
           getBookBookmarks(book.id),
@@ -436,8 +507,20 @@ export function EpubReaderView({
           throw new Error('EPUB dosyası yerel depoda bulunamadı.');
         }
 
-        setHighlights(storedHighlights);
-        highlightsRef.current = storedHighlights;
+        const localHighlights = loadHighlightsFromLocalStorage(book.id);
+        const mergedHighlights = mergeHighlightsById(localHighlights, storedDbHighlights);
+        saveHighlightsToLocalStorage(book.id, mergedHighlights);
+        // Backfill IndexedDB if localStorage had highlights not yet in IndexedDB
+        const dbIds = new Set(storedDbHighlights.map((h) => h.id));
+        for (const h of mergedHighlights) {
+          if (!dbIds.has(h.id)) {
+            void saveHighlight(h).catch(() => {});
+          }
+        }
+
+        highlightsLoadedRef.current = true;
+        setHighlights(mergedHighlights);
+        highlightsRef.current = mergedHighlights;
         setBookmarks(storedBookmarks);
 
         const ePub = await getEpubLib();
@@ -505,7 +588,10 @@ export function EpubReaderView({
 
   useEffect(() => {
     highlightsRef.current = highlights;
-  }, [highlights]);
+    if (highlightsLoadedRef.current) {
+      saveHighlightsToLocalStorage(book.id, highlights);
+    }
+  }, [book.id, highlights]);
 
   // Mount or cleanly remount ONLY the rendition when flowMode or effectiveColumnMode changes
   useEffect(() => {
@@ -580,26 +666,20 @@ export function EpubReaderView({
           html[data-highlighter-mode="on"] *,
           body[data-highlighter-mode="on"],
           body[data-highlighter-mode="on"] * {
-            cursor: crosshair !important;
             touch-action: none !important;
             user-select: none !important;
             -webkit-user-select: none !important;
             -webkit-touch-callout: none !important;
           }
-          body[data-highlighter-mode="on"] a,
-          body[data-highlighter-mode="on"] button {
-            cursor: pointer !important;
-          }
         `;
         doc.head?.appendChild(styleEl);
       }
-      const modeVal = highlighterModeRef.current ? 'on' : 'off';
-      if (doc.documentElement) {
-        doc.documentElement.dataset.highlighterMode = modeVal;
+      if (!doc.getElementById('sayfa-brush-cursor-dynamic') && doc.head) {
+        const dynStyle = doc.createElement('style');
+        dynStyle.id = 'sayfa-brush-cursor-dynamic';
+        doc.head.appendChild(dynStyle);
       }
-      if (doc.body) {
-        doc.body.dataset.highlighterMode = modeVal;
-      }
+      syncIframeBrushStyles(doc);
 
       let iframeTouchStart: {x: number; y: number; time: number} | null = null;
       let lastTouchMoved = false;
@@ -612,39 +692,77 @@ export function EpubReaderView({
         currX: number;
         currY: number;
         moved: boolean;
+        strokeId: string;
+        paintedAny: boolean;
+        erasedAny: boolean;
         targetEl: HTMLElement | null;
       } | null = null;
 
-      const commitIframeRangeHighlight = (range: Range, chosenColor: HighlightColor) => {
-        const text = range.toString().replace(/\s+/g, ' ').trim();
-        if (!text) return false;
+      const eraseAtPoint = (x: number, y: number): boolean => {
+        const erasedIds = eraseMarksAtPoint(doc, x, y);
+        if (erasedIds.length === 0) return false;
+        const erasedSet = new Set(erasedIds);
+        setHighlights((prev) => prev.filter((h) => !erasedSet.has(h.id)));
+        setUndoHighlights((prev) => prev.filter((h) => !erasedSet.has(h.id)));
+        setEditHighlightPopup(null);
+        erasedIds.forEach((id) => {
+          void deleteHighlight(id).catch(() => {});
+        });
+        return true;
+      };
+
+      const paintWordAtPoint = (x: number, y: number, strokeId: string): boolean => {
+        const wordHit = resolveWordAtPoint(doc, win, x, y);
+        if (!wordHit) return false;
+        const chosenColor = activeHighlightColorRef.current;
+
+        if (wordHit.existingMark) {
+          const existingId = wordHit.existingMark.dataset.hlId;
+          const existingColor = wordHit.existingMark.dataset.hlColor;
+          if (!existingId || existingColor === chosenColor) return false;
+          updateHighlightColorInIframe(doc, existingId, chosenColor);
+          setHighlights((prev) =>
+            prev.map((h) => (h.id === existingId ? {...h, color: chosenColor} : h)),
+          );
+          void updateHighlightColor(existingId, chosenColor).catch(() => {});
+          return true;
+        }
+
         let cfiRange = '';
         try {
-          cfiRange = contents?.cfiFromRange?.(range) || '';
+          cfiRange = contents?.cfiFromRange?.(wordHit.range) || '';
         } catch {}
+
         const isDarkNow =
           themeRef.current === 'night' ||
           themeRef.current === 'amoled' ||
           themeRef.current === 'rednight';
         const hlId = generateHighlightId();
-        const painted = paintHighlightFromRange(doc, range, hlId, chosenColor, isDarkNow);
+        const painted = paintHighlightFromRange(
+          doc,
+          wordHit.range,
+          hlId,
+          chosenColor,
+          isDarkNow,
+          wordHit.wordIndex,
+        );
         if (!painted) return false;
 
         const hl: BookHighlight = {
           id: hlId,
           bookId: book.id,
           cfi: cfiRange || undefined,
-          text,
+          wordIndex: wordHit.wordIndex,
+          strokeId,
+          text: wordHit.text,
           color: chosenColor,
           rects: [],
           createdAt: Date.now(),
         };
         setHighlights((prev) => [...prev, hl]);
         setUndoHighlights((prev) => [...prev, hl]);
-        setActiveHighlightColor(chosenColor);
         setEditHighlightPopup(null);
         clearIframeSelection();
-        showHighlightToast(chosenColor);
         void saveHighlight(hl).catch(() => {});
         return true;
       };
@@ -672,8 +790,10 @@ export function EpubReaderView({
         return true;
       };
 
-      const updatePenDragPreview = (x: number, y: number) => {
+      const sweepBrushTo = (x: number, y: number) => {
         if (!penDrag) return;
+        const prevX = penDrag.currX;
+        const prevY = penDrag.currY;
         penDrag.currX = x;
         penDrag.currY = y;
         const dx = Math.abs(x - penDrag.startX);
@@ -681,20 +801,20 @@ export function EpubReaderView({
         if (dx > 4 || dy > 4) {
           penDrag.moved = true;
         }
-        if (penDrag.moved) {
-          const isDarkNow =
-            themeRef.current === 'night' ||
-            themeRef.current === 'amoled' ||
-            themeRef.current === 'rednight';
-          const previewRange = resolveRangeFromPenSwipe(
-            doc,
-            win,
-            penDrag.startX,
-            penDrag.startY,
-            penDrag.currX,
-            penDrag.currY,
-          );
-          renderPenPreviewRects(doc, win, previewRange, activeHighlightColorRef.current, isDarkNow);
+
+        const points = sampleLinePoints(prevX, prevY, x, y, 10);
+        if (brushToolRef.current === 'eraser') {
+          for (const pt of points) {
+            if (eraseAtPoint(pt.x, pt.y)) {
+              penDrag.erasedAny = true;
+            }
+          }
+        } else {
+          for (const pt of points) {
+            if (paintWordAtPoint(pt.x, pt.y, penDrag.strokeId)) {
+              penDrag.paintedAny = true;
+            }
+          }
         }
       };
 
@@ -707,43 +827,45 @@ export function EpubReaderView({
 
         if (!highlighterModeRef.current || isBlockedRef.current) return;
 
-        if (drag.moved) {
-          const finalRange = resolveRangeFromPenSwipe(
-            doc,
-            win,
-            drag.startX,
-            drag.startY,
-            endX,
-            endY,
-          );
-          if (finalRange) {
-            commitIframeRangeHighlight(finalRange, activeHighlightColorRef.current);
+        if (!drag.moved && !isCancel) {
+          if (brushToolRef.current === 'eraser') {
+            if (eraseAtPoint(endX, endY) || drag.erasedAny) {
+              showHighlightToast('erased');
+            }
+            return;
+          }
+
+          if (!drag.paintedAny) {
+            const hitMark = drag.targetEl?.closest('mark.sayfa-hl') as HTMLElement | null;
+            if (hitMark) {
+              if (hitMark.dataset.hlColor !== activeHighlightColorRef.current) {
+                if (paintWordAtPoint(endX, endY, drag.strokeId)) {
+                  showHighlightToast(activeHighlightColorRef.current);
+                  return;
+                }
+              }
+              if (openEditForMark(hitMark, drag.startX, drag.startY)) {
+                return;
+              }
+            }
+            if (paintWordAtPoint(endX, endY, drag.strokeId)) {
+              showHighlightToast(activeHighlightColorRef.current);
+            }
+          } else {
+            showHighlightToast(activeHighlightColorRef.current);
           }
           return;
         }
 
-        if (isCancel) return;
-
-        // Short tap inside Pen Mode: either edit tapped mark or highlight tapped sentence
-        const hitMark = drag.targetEl?.closest('mark.sayfa-hl') as HTMLElement | null;
-        if (hitMark && openEditForMark(hitMark, drag.startX, drag.startY)) {
-          return;
-        }
-        const sentenceRange = resolveSentenceRangeFromTap(
-          doc,
-          win,
-          drag.startX,
-          drag.startY,
-          drag.targetEl,
-        );
-        if (sentenceRange) {
-          commitIframeRangeHighlight(sentenceRange, activeHighlightColorRef.current);
+        if (brushToolRef.current === 'eraser' && drag.erasedAny) {
+          showHighlightToast('erased');
+        } else if (brushToolRef.current === 'brush' && drag.paintedAny) {
+          showHighlightToast(activeHighlightColorRef.current);
         }
       };
 
       const handlePenPointerDown = (e: PointerEvent) => {
         if (!highlighterModeRef.current || isBlockedRef.current) return;
-        // Touch gestures are handled via {passive: false} touchstart/touchmove/touchend so iOS Safari never cancels
         if (e.pointerType === 'touch') return;
         if (e.button !== 0 && e.pointerType === 'mouse') return;
         const target = e.target as HTMLElement | null;
@@ -752,6 +874,14 @@ export function EpubReaderView({
         e.preventDefault();
         e.stopPropagation();
         setEditHighlightPopup(null);
+        const strokeId = generateHighlightId();
+        let paintedAny = false;
+        let erasedAny = false;
+        if (brushToolRef.current === 'eraser') {
+          erasedAny = eraseAtPoint(e.clientX, e.clientY);
+        } else if (!target?.closest('mark.sayfa-hl')) {
+          paintedAny = paintWordAtPoint(e.clientX, e.clientY, strokeId);
+        }
         penDrag = {
           kind: 'pointer',
           id: e.pointerId,
@@ -760,6 +890,9 @@ export function EpubReaderView({
           currX: e.clientX,
           currY: e.clientY,
           moved: false,
+          strokeId,
+          paintedAny,
+          erasedAny,
           targetEl: target,
         };
       };
@@ -785,7 +918,7 @@ export function EpubReaderView({
         const coords = toIframeCoords(e.clientX, e.clientY, e.target);
         e.preventDefault();
         e.stopPropagation();
-        updatePenDragPreview(coords.x, coords.y);
+        sweepBrushTo(coords.x, coords.y);
       };
 
       const finishPenPointer = (e: PointerEvent) => {
@@ -854,7 +987,6 @@ export function EpubReaderView({
           );
         }
 
-        // In Pen Mode: immediately intercept single-finger/Apple Pencil touch with preventDefault() so iPadOS never scrolls
         if (highlighterModeRef.current && !isBlockedRef.current && e.touches.length === 1) {
           const target = e.target as HTMLElement | null;
           if (target?.closest('a[href], button')) return;
@@ -863,8 +995,15 @@ export function EpubReaderView({
           e.stopPropagation();
           setEditHighlightPopup(null);
           const t = e.touches[0];
-          // Only create a touch penDrag if Apple Pencil pointerdown hasn't already started one
           if (!penDrag) {
+            const strokeId = generateHighlightId();
+            let paintedAny = false;
+            let erasedAny = false;
+            if (brushToolRef.current === 'eraser') {
+              erasedAny = eraseAtPoint(t.clientX, t.clientY);
+            } else if (!target?.closest('mark.sayfa-hl')) {
+              paintedAny = paintWordAtPoint(t.clientX, t.clientY, strokeId);
+            }
             penDrag = {
               kind: 'touch',
               id: t.identifier,
@@ -873,6 +1012,9 @@ export function EpubReaderView({
               currX: t.clientX,
               currY: t.clientY,
               moved: false,
+              strokeId,
+              paintedAny,
+              erasedAny,
               targetEl: target,
             };
           }
@@ -899,7 +1041,6 @@ export function EpubReaderView({
 
       const handleIframeTouchMove = (e: globalThis.TouchEvent) => {
         if (!highlighterModeRef.current) return;
-        // Always prevent browser scroll/callout during Pen Mode touch drag
         e.preventDefault();
         e.stopPropagation();
         if (!penDrag) return;
@@ -907,7 +1048,7 @@ export function EpubReaderView({
           Array.from(e.touches).find((t) => t.identifier === penDrag!.id) ?? e.touches[0];
         if (!touch) return;
         const coords = toIframeCoords(touch.clientX, touch.clientY, e.target);
-        updatePenDragPreview(coords.x, coords.y);
+        sweepBrushTo(coords.x, coords.y);
       };
 
       const handleIframeTouchEnd = (e: globalThis.TouchEvent) => {
@@ -979,7 +1120,22 @@ export function EpubReaderView({
         const sel = win.getSelection();
         if (sel && !sel.isCollapsed && sel.toString().trim().length > 0) return;
 
-        // If user clicked an existing highlight mark, allow quick recolor/delete
+        if (highlighterModeRef.current) {
+          if (Date.now() - lastSelectedAtRef.current < 450) return;
+          if (brushToolRef.current === 'eraser') {
+            if (eraseAtPoint(e.clientX, e.clientY)) showHighlightToast('erased');
+            return;
+          }
+          const hitMark = el?.closest('mark.sayfa-hl') as HTMLElement | null;
+          if (hitMark && openEditForMark(hitMark, e.clientX, e.clientY)) {
+            return;
+          }
+          if (paintWordAtPoint(e.clientX, e.clientY, generateHighlightId())) {
+            showHighlightToast(activeHighlightColorRef.current);
+          }
+          return;
+        }
+
         const hitMark = el?.closest('mark.sayfa-hl') as HTMLElement | null;
         if (hitMark && openEditForMark(hitMark, e.clientX, e.clientY)) {
           return;
@@ -987,16 +1143,6 @@ export function EpubReaderView({
 
         if (editHighlightPopup) {
           setEditHighlightPopup(null);
-        }
-
-        // Fallback click-to-highlight if Pen Mode click somehow bypassed pointerdown/up
-        if (highlighterModeRef.current) {
-          if (Date.now() - lastSelectedAtRef.current < 450) return;
-          const sentenceRange = resolveSentenceRangeFromTap(doc, win, e.clientX, e.clientY, el);
-          if (sentenceRange) {
-            commitIframeRangeHighlight(sentenceRange, activeHighlightColorRef.current);
-          }
-          return;
         }
 
         if (layoutSettingsRef.current.flowMode === 'scrolled') {
@@ -1394,6 +1540,22 @@ export function EpubReaderView({
   const handleUndoLastHighlight = useCallback(() => {
     if (undoHighlights.length === 0) return;
     const latest = undoHighlights[undoHighlights.length - 1];
+    if (latest.strokeId) {
+      const batch = undoHighlights.filter((x) => x.strokeId === latest.strokeId);
+      const batchIds = new Set(batch.map((x) => x.id));
+      activeContentsRef.current.forEach((contents) => {
+        const doc = contents?.document as Document | undefined;
+        batch.forEach((item) => {
+          removeHighlightFromIframe(doc, item.id);
+        });
+      });
+      batch.forEach((item) => {
+        void deleteHighlight(item.id).catch(() => {});
+      });
+      setHighlights((prev) => prev.filter((x) => !batchIds.has(x.id)));
+      setUndoHighlights((prev) => prev.filter((x) => !batchIds.has(x.id)));
+      return;
+    }
     void handleRemoveHighlight(latest);
   }, [handleRemoveHighlight, undoHighlights]);
 
@@ -1481,33 +1643,73 @@ export function EpubReaderView({
               <Bookmark className="w-5 h-5 fill-current" />
             </button>
 
-            <button
-              type="button"
-              onClick={() => {
-                setHighlighterMode((v) => !v);
-                clearIframeSelection();
-              }}
-              aria-pressed={highlighterMode}
-              aria-label="Fosforlu Kalem Modu"
-              title={
-                highlighterMode
-                  ? 'Fosforlu Kalem Modunu Kapat'
-                  : 'Fosforlu Kalem (Seçilen metni tek hamlede çiz)'
-              }
-              className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
-                highlighterMode
-                  ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)]'
-                  : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
-              }`}
-            >
-              <Highlighter className="w-3.5 h-3.5 shrink-0" />
-              <span className="hidden sm:inline">Kalem</span>
-              <span
-                aria-hidden="true"
-                className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
-                style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
-              />
-            </button>
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setHighlighterMode((v) => !v);
+                  clearIframeSelection();
+                }}
+                aria-pressed={highlighterMode}
+                aria-label="Fosforlu Kalem Modu"
+                title={
+                  highlighterMode
+                    ? 'Fosforlu Kalem Modunu Kapat'
+                    : 'Fosforlu Kalem Modunu Aç (Kelimeye dokun veya sürükle)'
+                }
+                className={`relative inline-flex items-center gap-1.5 min-h-[34px] px-2.5 rounded-lg border text-xs font-medium transition-colors cursor-pointer whitespace-nowrap ${
+                  highlighterMode
+                    ? 'bg-[var(--accent)] text-[var(--accent-fg)] border-[var(--accent)] shadow-sm'
+                    : 'bg-[var(--bg-surface)] border-[var(--border-subtle)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <Highlighter className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden sm:inline">Kalem</span>
+                <span
+                  aria-hidden="true"
+                  className="w-2.5 h-2.5 rounded-full shrink-0 ring-1 ring-black/20"
+                  style={{backgroundColor: getHighlightSwatch(activeHighlightColor)}}
+                />
+              </button>
+
+              {highlighterMode && (
+                <div className="hidden md:flex items-center gap-1 px-1.5 py-1 rounded-lg bg-[var(--bg-surface)] border border-[var(--border-subtle)]">
+                  {QUICK_BRUSH_COLORS.map((c) => {
+                    const selected = brushTool === 'brush' && activeHighlightColor === c.id;
+                    return (
+                      <button
+                        key={c.id}
+                        type="button"
+                        onClick={() => {
+                          setActiveHighlightColor(c.id);
+                          setBrushTool('brush');
+                        }}
+                        title={c.label}
+                        aria-label={`${c.label} fırça`}
+                        className={`w-4 h-4 rounded-full cursor-pointer transition-transform ${
+                          selected ? 'scale-115 ring-2 ring-[var(--accent)]' : 'opacity-85 hover:opacity-100'
+                        }`}
+                        style={{backgroundColor: c.swatch, border: `1px solid ${c.border}`}}
+                      />
+                    );
+                  })}
+                  <button
+                    type="button"
+                    onClick={() => setBrushTool((t) => (t === 'eraser' ? 'brush' : 'eraser'))}
+                    aria-pressed={brushTool === 'eraser'}
+                    title="Silgi modu"
+                    aria-label="Silgi modu"
+                    className={`p-1 rounded-md cursor-pointer transition-colors ${
+                      brushTool === 'eraser'
+                        ? 'bg-[var(--danger)] text-white'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]'
+                    }`}
+                  >
+                    <Eraser className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
 
             <button
               type="button"
@@ -1726,13 +1928,14 @@ export function EpubReaderView({
       {!error && !isLoading && (
         <HighlighterPenBar
           active={highlighterMode}
+          activeTool={brushTool}
+          onSelectTool={setBrushTool}
           activeColor={activeHighlightColor}
           onSelectColor={setActiveHighlightColor}
           onUndo={handleUndoLastHighlight}
           canUndo={undoHighlights.length > 0}
           onClose={() => setHighlighterMode(false)}
           lastSavedLabel={highlightToast}
-          hintText="Parmağınızla/fareyle sürükleyin veya cümleye dokunun"
         />
       )}
 

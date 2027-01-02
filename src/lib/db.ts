@@ -192,6 +192,9 @@ export async function deleteBook(id: string): Promise<void> {
   clearStoreByBook(NOTES_STORE);
 
   await transactionDone(tx);
+  try {
+    window.localStorage.removeItem(`sayfa_book_highlights_v1_${id}`);
+  } catch {}
 }
 
 export async function getAllHighlights(): Promise<BookHighlight[]> {

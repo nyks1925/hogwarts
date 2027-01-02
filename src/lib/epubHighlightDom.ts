@@ -1,4 +1,4 @@
-import {getHighlightSwatch} from './highlights';
+import {getHighlightRgba, getHighlightSwatch} from './highlights';
 import type {BookHighlight, HighlightColor} from '../types';
 
 const HIGHLIGHT_STYLE_ID = 'sayfa-inline-highlight-style';
@@ -6,7 +6,7 @@ const PEN_PREVIEW_LAYER_ID = 'sayfa-pen-preview-layer';
 
 /**
  * Injects theme-aware inline <mark> highlight styles directly inside an EPUB iframe document.
- * Real inline <mark> elements eliminate marks-pane SVG coordinate offset and mix-blend-mode bugs.
+ * Painted words use semi-transparent rgba(..., 0.45) and border-radius: 3px for natural readability.
  */
 export function ensureEpubHighlightStyles(doc: Document | undefined, isDark: boolean): void {
   if (!doc?.head) return;
@@ -17,28 +17,6 @@ export function ensureEpubHighlightStyles(doc: Document | undefined, isDark: boo
     doc.head.appendChild(styleEl);
   }
 
-  const colors: Record<HighlightColor, string> = isDark
-    ? {
-        yellow: 'rgba(250, 204, 21, 0.38)',
-        green: 'rgba(74, 222, 128, 0.34)',
-        pink: 'rgba(244, 114, 182, 0.36)',
-        blue: 'rgba(96, 165, 250, 0.36)',
-        purple: 'rgba(192, 132, 252, 0.36)',
-        orange: 'rgba(251, 146, 60, 0.36)',
-        teal: 'rgba(45, 212, 191, 0.34)',
-        coral: 'rgba(248, 113, 113, 0.36)',
-      }
-    : {
-        yellow: 'rgba(253, 224, 71, 0.62)',
-        green: 'rgba(134, 239, 172, 0.58)',
-        pink: 'rgba(249, 168, 212, 0.58)',
-        blue: 'rgba(147, 197, 253, 0.58)',
-        purple: 'rgba(216, 180, 254, 0.56)',
-        orange: 'rgba(253, 186, 116, 0.58)',
-        teal: 'rgba(94, 234, 212, 0.54)',
-        coral: 'rgba(252, 165, 165, 0.56)',
-      };
-
   const fgColor = isDark ? '#F5F5F5' : '#111111';
 
   styleEl.textContent = `
@@ -46,19 +24,19 @@ mark.sayfa-hl {
   display: inline !important;
   color: ${fgColor} !important;
   border-radius: 3px !important;
-  padding: 0.04em 0.08em !important;
+  padding: 0.03em 0.06em !important;
   box-decoration-break: clone !important;
   -webkit-box-decoration-break: clone !important;
   cursor: pointer;
 }
-mark.sayfa-hl[data-hl-color="yellow"] { background-color: ${colors.yellow} !important; }
-mark.sayfa-hl[data-hl-color="green"]  { background-color: ${colors.green} !important; }
-mark.sayfa-hl[data-hl-color="pink"]   { background-color: ${colors.pink} !important; }
-mark.sayfa-hl[data-hl-color="blue"]   { background-color: ${colors.blue} !important; }
-mark.sayfa-hl[data-hl-color="purple"] { background-color: ${colors.purple} !important; }
-mark.sayfa-hl[data-hl-color="orange"] { background-color: ${colors.orange} !important; }
-mark.sayfa-hl[data-hl-color="teal"]   { background-color: ${colors.teal} !important; }
-mark.sayfa-hl[data-hl-color="coral"]  { background-color: ${colors.coral} !important; }
+mark.sayfa-hl[data-hl-color="yellow"] { background-color: ${getHighlightRgba('yellow', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="green"]  { background-color: ${getHighlightRgba('green', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="pink"]   { background-color: ${getHighlightRgba('pink', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="blue"]   { background-color: ${getHighlightRgba('blue', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="purple"] { background-color: ${getHighlightRgba('purple', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="orange"] { background-color: ${getHighlightRgba('orange', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="teal"]   { background-color: ${getHighlightRgba('teal', isDark)} !important; }
+mark.sayfa-hl[data-hl-color="coral"]  { background-color: ${getHighlightRgba('coral', isDark)} !important; }
 `;
 }
 
@@ -106,6 +84,7 @@ function wrapSegmentsWithMark(
   segments: TextSegment[],
   hlId: string,
   color: HighlightColor,
+  wordIndex?: number,
 ): boolean {
   let wrapped = false;
   for (let i = segments.length - 1; i >= 0; i -= 1) {
@@ -124,6 +103,9 @@ function wrapSegmentsWithMark(
       mark.className = 'sayfa-hl';
       mark.dataset.hlId = hlId;
       mark.dataset.hlColor = color;
+      if (typeof wordIndex === 'number') {
+        mark.dataset.wordIndex = String(wordIndex);
+      }
       const content = targetRange.extractContents();
       mark.appendChild(content);
       targetRange.insertNode(mark);
@@ -137,9 +119,90 @@ function normalizeWhitespace(s: string): string {
   return s.replace(/\s+/g, ' ').trim();
 }
 
+/**
+ * Computes the character start offset of (targetNode, targetOffset) across all body text nodes.
+ * Remains invariant before and after wrapping spans in <mark.sayfa-hl>.
+ */
+export function getGlobalCharOffsetInDoc(
+  doc: Document,
+  targetNode: Node,
+  targetOffset: number,
+): number | undefined {
+  if (!doc.body) return undefined;
+  const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
+  let total = 0;
+  let curr = walker.nextNode();
+  while (curr) {
+    const tn = curr as Text;
+    const val = tn.nodeValue ?? '';
+    if (val.length > 0 && !tn.parentElement?.closest('script, style')) {
+      if (tn === targetNode) {
+        return total + Math.max(0, Math.min(val.length, targetOffset));
+      }
+      total += val.length;
+    }
+    curr = walker.nextNode();
+  }
+  return undefined;
+}
+
+function findRangeByWordIndexAndText(
+  doc: Document,
+  wordIndex: number,
+  rawText: string,
+): Range | null {
+  if (!doc.body || wordIndex < 0) return null;
+  const expected = normalizeWhitespace(rawText);
+  if (!expected) return null;
+
+  const nodes: Array<{node: Text; start: number; end: number}> = [];
+  let fullText = '';
+  const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
+  let curr = walker.nextNode();
+  while (curr) {
+    const tn = curr as Text;
+    const val = tn.nodeValue ?? '';
+    if (val.length > 0 && !tn.parentElement?.closest('script, style')) {
+      const start = fullText.length;
+      fullText += val;
+      nodes.push({node: tn, start, end: fullText.length});
+    }
+    curr = walker.nextNode();
+  }
+
+  // Exact offset check first, then narrow ±24 char window if whitespace differed slightly
+  let matchIdx = -1;
+  const candidate = fullText.slice(wordIndex, wordIndex + rawText.length);
+  if (normalizeWhitespace(candidate) === expected) {
+    matchIdx = wordIndex;
+  } else {
+    const windowStart = Math.max(0, wordIndex - 24);
+    const windowEnd = Math.min(fullText.length, wordIndex + rawText.length + 24);
+    const localIdx = fullText.slice(windowStart, windowEnd).indexOf(expected);
+    if (localIdx !== -1) {
+      matchIdx = windowStart + localIdx;
+    }
+  }
+
+  if (matchIdx === -1) return null;
+  const matchEnd = matchIdx + expected.length;
+  const startEntry = nodes.find((n) => matchIdx >= n.start && matchIdx < n.end);
+  const endEntry = nodes.find((n) => matchEnd > n.start && matchEnd <= n.end);
+  if (!startEntry || !endEntry) return null;
+
+  try {
+    const range = doc.createRange();
+    range.setStart(startEntry.node, matchIdx - startEntry.start);
+    range.setEnd(endEntry.node, matchEnd - endEntry.start);
+    return range.collapsed ? null : range;
+  } catch {
+    return null;
+  }
+}
+
 function findRangeByTextSnippet(doc: Document, rawSnippet: string): Range | null {
   const snippet = normalizeWhitespace(rawSnippet);
-  if (snippet.length < 2 || !doc.body) return null;
+  if (snippet.length < 1 || !doc.body) return null;
 
   const nodes: Array<{node: Text; start: number; end: number}> = [];
   let fullText = '';
@@ -197,12 +260,13 @@ export function paintHighlightFromRange(
   hlId: string,
   color: HighlightColor,
   isDark: boolean,
+  wordIndex?: number,
 ): boolean {
   if (!doc) return false;
   ensureEpubHighlightStyles(doc, isDark);
   const segments = collectTextSegmentsInRange(doc, range);
   if (segments.length === 0) return false;
-  return wrapSegmentsWithMark(doc, segments, hlId, color);
+  return wrapSegmentsWithMark(doc, segments, hlId, color, wordIndex);
 }
 
 export function paintStoredHighlightInIframe(
@@ -219,20 +283,27 @@ export function paintStoredHighlightInIframe(
   }
 
   let range: Range | null = null;
-  if (hl.text) {
-    range = findRangeByTextSnippet(doc, hl.text);
-  }
-
-  if (!range && hl.cfi && typeof contents?.range === 'function') {
+  if (hl.cfi && typeof contents?.range === 'function') {
     try {
-      range = contents.range(hl.cfi) ?? null;
+      const cfiRange = contents.range(hl.cfi) ?? null;
+      if (cfiRange && !cfiRange.collapsed && cfiRange.toString().trim().length > 0) {
+        range = cfiRange;
+      }
     } catch {
       range = null;
     }
   }
 
+  if (!range && typeof hl.wordIndex === 'number' && hl.text) {
+    range = findRangeByWordIndexAndText(doc, hl.wordIndex, hl.text);
+  }
+
+  if (!range && hl.text) {
+    range = findRangeByTextSnippet(doc, hl.text);
+  }
+
   if (!range) return false;
-  return paintHighlightFromRange(doc, range, hl.id, hl.color, isDark);
+  return paintHighlightFromRange(doc, range, hl.id, hl.color, isDark, hl.wordIndex);
 }
 
 export function removeHighlightFromIframe(doc: Document | undefined, hlId: string): void {
@@ -262,6 +333,49 @@ export function updateHighlightColorInIframe(
 }
 
 /**
+ * Finds and removes any painted <mark.sayfa-hl> under (x, y) inside an EPUB iframe.
+ * Returns the erased highlight IDs so caller can update state & localStorage immediately.
+ */
+export function eraseMarksAtPoint(doc: Document, x: number, y: number): string[] {
+  const hitIds = new Set<string>();
+  try {
+    const directEl = doc.elementFromPoint(x, y) as HTMLElement | null;
+    const directMark = directEl?.closest('mark.sayfa-hl') as HTMLElement | null;
+    if (directMark?.dataset.hlId) {
+      hitIds.add(directMark.dataset.hlId);
+    }
+  } catch {}
+
+  if (hitIds.size === 0) {
+    const marks = doc.querySelectorAll<HTMLElement>('mark.sayfa-hl');
+    const pad = 6;
+    marks.forEach((mark) => {
+      const id = mark.dataset.hlId;
+      if (!id) return;
+      for (const r of Array.from(mark.getClientRects())) {
+        if (r.width <= 0 || r.height <= 0) continue;
+        if (
+          x >= r.left - pad &&
+          x <= r.right + pad &&
+          y >= r.top - pad &&
+          y <= r.bottom + pad
+        ) {
+          hitIds.add(id);
+          break;
+        }
+      }
+    });
+  }
+
+  const erased: string[] = [];
+  hitIds.forEach((id) => {
+    removeHighlightFromIframe(doc, id);
+    erased.push(id);
+  });
+  return erased;
+}
+
+/**
  * Resolves the closest Text node and character offset for any viewport (x, y) coordinate inside an EPUB iframe.
  * Handles cases where caretRangeFromPoint returns an Element node (line ends, inline wrappers, margins).
  */
@@ -274,7 +388,6 @@ export function resolveCaretPoint(
     const targetEl = el.nodeType === 1 ? (el as Element) : el.parentElement;
     if (!targetEl) return null;
 
-    // Try child near rawOffset first
     const child = el.childNodes?.[Math.max(0, Math.min(rawOffset, Math.max(0, (el.childNodes?.length ?? 1) - 1)))];
     const searchRoot = child ?? targetEl;
     const walker = doc.createTreeWalker(searchRoot, 4 /* NodeFilter.SHOW_TEXT */);
@@ -299,7 +412,7 @@ export function resolveCaretPoint(
       }
       curr = walker.nextNode();
     }
-    if (!bestNode || bestDist > 42) return null;
+    if (!bestNode || bestDist > 36) return null;
 
     const len = bestNode.nodeValue?.length ?? 0;
     let bestOffset = 0;
@@ -348,6 +461,140 @@ export function resolveCaretPoint(
   return null;
 }
 
+const WORD_CHAR_RE = /[\p{L}\p{N}\p{M}]/u;
+const WORD_INNER_JOINER_RE = /['’\-]/;
+
+export interface ResolvedWordAtPoint {
+  range: Range;
+  text: string;
+  wordIndex: number;
+  existingMark: HTMLElement | null;
+}
+
+/**
+ * Resolves the exact single word at (clientX, clientY) inside an EPUB iframe using
+ * caretRangeFromPoint / caretPositionFromPoint + Unicode word boundary expansion.
+ */
+export function resolveWordAtPoint(
+  doc: Document,
+  win: Window,
+  clientX: number,
+  clientY: number,
+): ResolvedWordAtPoint | null {
+  if (!doc.body) return null;
+  const vw = win.innerWidth || 1200;
+  const vh = win.innerHeight || 900;
+  if (clientX < 0 || clientX > vw || clientY < 0 || clientY > vh) return null;
+
+  const target = resolveCaretPoint(doc, clientX, clientY);
+  if (!target || !(target.node.nodeValue || '').trim()) {
+    return null;
+  }
+
+  const blockEl =
+    target.node.parentElement?.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td, pre, div') ??
+    target.node.parentElement ??
+    doc.body;
+  if (!blockEl) return null;
+
+  const entries: Array<{node: Text; start: number; end: number}> = [];
+  let blockText = '';
+  let tapGlobalOffset = -1;
+
+  const walker = doc.createTreeWalker(blockEl, 4 /* NodeFilter.SHOW_TEXT */);
+  let curr = walker.nextNode();
+  while (curr) {
+    const tn = curr as Text;
+    const val = tn.nodeValue ?? '';
+    if (val.length > 0 && !tn.parentElement?.closest('script, style')) {
+      const start = blockText.length;
+      if (tn === target.node) {
+        tapGlobalOffset = start + Math.max(0, Math.min(val.length - 1, target.offset));
+      }
+      blockText += val;
+      entries.push({node: tn, start, end: blockText.length});
+    }
+    curr = walker.nextNode();
+  }
+
+  if (tapGlobalOffset < 0 || !blockText.trim()) return null;
+
+  const isWordChar = (idx: number): boolean => {
+    if (idx < 0 || idx >= blockText.length) return false;
+    const ch = blockText[idx];
+    if (WORD_CHAR_RE.test(ch)) return true;
+    if (WORD_INNER_JOINER_RE.test(ch)) {
+      const prevOk = idx > 0 && WORD_CHAR_RE.test(blockText[idx - 1]);
+      const nextOk = idx + 1 < blockText.length && WORD_CHAR_RE.test(blockText[idx + 1]);
+      return prevOk && nextOk;
+    }
+    return false;
+  };
+
+  let anchor = tapGlobalOffset;
+  if (!isWordChar(anchor)) {
+    if (anchor > 0 && isWordChar(anchor - 1)) {
+      anchor -= 1;
+    } else if (anchor + 1 < blockText.length && isWordChar(anchor + 1)) {
+      anchor += 1;
+    } else {
+      return null;
+    }
+  }
+
+  let start = anchor;
+  while (start > 0 && isWordChar(start - 1)) start -= 1;
+  let end = anchor + 1;
+  while (end < blockText.length && isWordChar(end)) end += 1;
+
+  if (end <= start) return null;
+
+  const wordText = blockText.slice(start, end).trim();
+  if (!wordText) return null;
+
+  const startEntry = entries.find((e) => start >= e.start && start < e.end);
+  const endEntry = entries.find((e) => end > e.start && end <= e.end);
+  if (!startEntry || !endEntry) return null;
+
+  try {
+    const range = doc.createRange();
+    const startOffset = start - startEntry.start;
+    const endOffset = end - endEntry.start;
+    range.setStart(startEntry.node, startOffset);
+    range.setEnd(endEntry.node, endOffset);
+    if (range.collapsed) return null;
+
+    // Verify tap/cursor is actually near the word's visible bounding rect (reject far empty-margin clicks)
+    const rects = Array.from(range.getClientRects()).filter(
+      (r) => r.width > 0 && r.height > 0 && r.right > 0 && r.left < vw && r.bottom > 0 && r.top < vh,
+    );
+    if (rects.length === 0) return null;
+
+    const nearWord = rects.some(
+      (r) =>
+        clientX >= r.left - 14 &&
+        clientX <= r.right + 14 &&
+        clientY >= r.top - 10 &&
+        clientY <= r.bottom + 10,
+    );
+    if (!nearWord) return null;
+
+    const existingMark =
+      startEntry.node.parentElement?.closest('mark.sayfa-hl') as HTMLElement | null;
+    const wordIndex =
+      getGlobalCharOffsetInDoc(doc, startEntry.node, startOffset) ?? start;
+
+    return {
+      range,
+      text: wordText,
+      wordIndex,
+      existingMark: existingMark ?? null,
+    };
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Computes a clean DOM Range for a direct pen drag inside an EPUB iframe (mouse or finger).
  * Works across multi-column pagination, inline formatting tags, and drags starting in margins.
@@ -370,7 +617,6 @@ export function resolveRangeFromPenSwipe(
   const bottom = Math.max(startY, currY) + 14;
   const isSingleLine = Math.abs(currY - startY) < 28;
 
-  // 1) Try exact caret-to-caret first when both endpoints sit on visible text nodes
   const c1 = resolveCaretPoint(doc, startX, startY);
   const c2 = resolveCaretPoint(doc, currX, currY);
   if (c1 && c2) {
@@ -403,7 +649,6 @@ export function resolveRangeFromPenSwipe(
     } catch {}
   }
 
-  // 2) Geometry hit-test fallback (handles drags starting in whitespace / over multi-node lines)
   const walker = doc.createTreeWalker(doc.body, 4 /* NodeFilter.SHOW_TEXT */);
   let firstNode: Text | null = null;
   let firstOffset = 0;
@@ -533,7 +778,6 @@ export function resolveSentenceRangeFromTap(
     target = {node: bestNode, offset: Math.floor((bestNode.nodeValue?.length ?? 0) / 2)};
   }
 
-  // Expand to sentence boundaries across the enclosing block element (so <em>/<span> won't truncate sentences)
   const blockEl =
     target.node.parentElement?.closest('p, li, blockquote, h1, h2, h3, h4, h5, h6, dt, dd, td') ??
     target.node.parentElement?.closest('div') ??
@@ -618,7 +862,7 @@ export function renderPenPreviewRects(
   );
 
   const swatch = getHighlightSwatch(color);
-  const opacity = isDark ? '0.42' : '0.48';
+  const opacity = isDark ? '0.42' : '0.45';
 
   layer.innerHTML = '';
   for (const r of rects) {

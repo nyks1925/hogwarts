@@ -1,8 +1,19 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {CSSProperties, PointerEvent as ReactPointerEvent} from 'react';
-import {getHighlightSwatch} from '../lib/highlights';
-import type {PdfDocumentProxy, PdfRenderTask} from '../lib/pdf';
-import type {BookHighlight, HighlightColor, HighlightRect, ThemeMode} from '../types';
+import {
+  generateHighlightId,
+  getHighlighterCursorCss,
+  getHighlightSwatch,
+} from '../lib/highlights';
+import {getPdfJs, type PdfDocumentProxy, type PdfRenderTask, type PdfTextLayerTask} from '../lib/pdf';
+import {resolvePdfWordAtPoint, sampleLinePoints} from '../lib/pdfWordBrush';
+import type {
+  BookHighlight,
+  BrushToolMode,
+  HighlightColor,
+  HighlightRect,
+  ThemeMode,
+} from '../types';
 
 interface PdfPageCanvasItemProps {
   pdfDoc: PdfDocumentProxy;
@@ -15,6 +26,7 @@ interface PdfPageCanvasItemProps {
   aspectRatio: number;
   pageHighlights: BookHighlight[];
   highlighterMode: boolean;
+  brushTool: BrushToolMode;
   activeHighlightColor: HighlightColor;
   pulsedHighlightId?: string | null;
   onCreateHighlight: (
@@ -22,7 +34,11 @@ interface PdfPageCanvasItemProps {
     text: string,
     rects: HighlightRect[],
     color: HighlightColor,
+    wordIndex?: number,
+    strokeId?: string,
   ) => void;
+  onRecolorHighlight?: (id: string, color: HighlightColor) => void;
+  onEraseHighlight: (id: string) => void;
   onTapHighlight?: (hl: BookHighlight, clientX: number, clientY: number) => void;
   onBecomeVisible: (pageNumber: number) => void;
 }
@@ -38,17 +54,29 @@ function PdfPageCanvasItem({
   aspectRatio,
   pageHighlights,
   highlighterMode,
+  brushTool,
   activeHighlightColor,
   pulsedHighlightId,
   onCreateHighlight,
+  onRecolorHighlight,
+  onEraseHighlight,
   onTapHighlight,
   onBecomeVisible,
 }: PdfPageCanvasItemProps) {
   const wrapperRef = useRef<HTMLDivElement>(null);
   const drawOverlayRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
   const renderTaskRef = useRef<PdfRenderTask | null>(null);
+  const textLayerTaskRef = useRef<PdfTextLayerTask | null>(null);
   const [shouldRender, setShouldRender] = useState(pageNumber <= 2);
+
+  const pageHighlightsRef = useRef<BookHighlight[]>(pageHighlights);
+  pageHighlightsRef.current = pageHighlights;
+  const brushToolRef = useRef<BrushToolMode>(brushTool);
+  brushToolRef.current = brushTool;
+  const activeColorRef = useRef<HighlightColor>(activeHighlightColor);
+  activeColorRef.current = activeHighlightColor;
 
   const [drawState, setDrawState] = useState<{
     startX: number;
@@ -65,7 +93,96 @@ function PdfPageCanvasItem({
     pointerId: number;
   } | null>(null);
 
-  const finishDraw = useCallback(
+  const brushDragRef = useRef<{
+    pointerId: number;
+    strokeId: string;
+    startClientX: number;
+    startClientY: number;
+    lastClientX: number;
+    lastClientY: number;
+    moved: boolean;
+    hasTextLayer: boolean;
+    paintedKeys: Set<string>;
+    paintedAny: boolean;
+  } | null>(null);
+
+  const eraseAtClientPoint = useCallback(
+    (clientX: number, clientY: number): boolean => {
+      const pageEl = wrapperRef.current;
+      if (!pageEl) return false;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return false;
+      const relX = (clientX - pageRect.left) / pageRect.width;
+      const relY = (clientY - pageRect.top) / pageRect.height;
+
+      const hits = pageHighlightsRef.current.filter((hl) =>
+        hl.rects.some(
+          (r) =>
+            relX >= r.x - 0.008 &&
+            relX <= r.x + r.w + 0.008 &&
+            relY >= r.y - 0.008 &&
+            relY <= r.y + r.h + 0.008,
+        ),
+      );
+      if (hits.length === 0) return false;
+      hits.forEach((h) => onEraseHighlight(h.id));
+      return true;
+    },
+    [onEraseHighlight],
+  );
+
+  const paintWordAtClientPoint = useCallback(
+    (
+      clientX: number,
+      clientY: number,
+      strokeId: string,
+      paintedKeys: Set<string>,
+    ): {hasTextLayer: boolean; painted: boolean} => {
+      const pageEl = wrapperRef.current;
+      const textLayerEl = textLayerRef.current;
+      if (!pageEl) return {hasTextLayer: false, painted: false};
+      const pageRect = pageEl.getBoundingClientRect();
+      const res = resolvePdfWordAtPoint(textLayerEl, pageNumber, pageRect, clientX, clientY);
+      if (!res.hasTextLayer) return {hasTextLayer: false, painted: false};
+      if (!res.hit) return {hasTextLayer: true, painted: false};
+
+      if (paintedKeys.has(res.hit.key)) return {hasTextLayer: true, painted: false};
+      paintedKeys.add(res.hit.key);
+
+      const cx = res.hit.rect.x + res.hit.rect.w / 2;
+      const cy = res.hit.rect.y + res.hit.rect.h / 2;
+      const existing = pageHighlightsRef.current.find(
+        (hl) =>
+          (typeof hl.wordIndex === 'number' &&
+            hl.wordIndex === res.hit!.wordIndex &&
+            hl.text === res.hit!.text) ||
+          hl.rects.some(
+            (r) => cx >= r.x && cx <= r.x + r.w && cy >= r.y && cy <= r.y + r.h,
+          ),
+      );
+
+      if (existing) {
+        if (existing.color !== activeColorRef.current && onRecolorHighlight) {
+          onRecolorHighlight(existing.id, activeColorRef.current);
+          return {hasTextLayer: true, painted: true};
+        }
+        return {hasTextLayer: true, painted: false};
+      }
+
+      onCreateHighlight(
+        pageNumber,
+        res.hit.text,
+        [res.hit.rect],
+        activeColorRef.current,
+        res.hit.wordIndex,
+        strokeId,
+      );
+      return {hasTextLayer: true, painted: true};
+    },
+    [onCreateHighlight, onRecolorHighlight, pageNumber],
+  );
+
+  const finishScannedDraw = useCallback(
     (clientX: number, clientY: number) => {
       const active = drawStateRef.current;
       if (!active) return;
@@ -81,8 +198,8 @@ function PdfPageCanvasItem({
       const dyPx = Math.abs(active.currY - active.startY) * pageRect.height;
 
       if (dxPx < 4 && dyPx < 4) {
-        if (onTapHighlight && pageHighlights.length > 0) {
-          const hit = pageHighlights.find((hl) =>
+        if (onTapHighlight && pageHighlightsRef.current.length > 0) {
+          const hit = pageHighlightsRef.current.find((hl) =>
             hl.rects.some(
               (r) =>
                 active.currX >= r.x - 0.008 &&
@@ -112,33 +229,190 @@ function PdfPageCanvasItem({
       const finalRects: HighlightRect[] = [
         {x: rawLeft, y: top, w: Math.min(1 - rawLeft, width), h: Math.min(1 - top, height)},
       ];
-      onCreateHighlight(pageNumber, 'Çizili bölüm', finalRects, activeHighlightColor);
+      onCreateHighlight(
+        pageNumber,
+        'Çizili bölüm',
+        finalRects,
+        activeColorRef.current,
+        undefined,
+        generateHighlightId(),
+      );
     },
-    [activeHighlightColor, onCreateHighlight, onTapHighlight, pageHighlights, pageNumber],
+    [onCreateHighlight, onTapHighlight, pageNumber],
   );
 
-  const isDrawing = drawState !== null;
-
-  // Global fallback listeners attached once per drag (never torn down mid-stroke)
-  useEffect(() => {
-    if (!isDrawing) return;
-    const onWinMove = (e: PointerEvent) => {
-      const active = drawStateRef.current;
-      if (!active || active.pointerId !== e.pointerId) return;
+  const beginStroke = useCallback(
+    (clientX: number, clientY: number, pointerId: number) => {
       const pageEl = wrapperRef.current;
       if (!pageEl) return;
+      const pageRect = pageEl.getBoundingClientRect();
+      if (pageRect.width <= 0 || pageRect.height <= 0) return;
+
+      if (brushToolRef.current === 'eraser') {
+        eraseAtClientPoint(clientX, clientY);
+        brushDragRef.current = {
+          pointerId,
+          strokeId: generateHighlightId(),
+          startClientX: clientX,
+          startClientY: clientY,
+          lastClientX: clientX,
+          lastClientY: clientY,
+          moved: false,
+          hasTextLayer: true,
+          paintedKeys: new Set(),
+          paintedAny: false,
+        };
+        return;
+      }
+
+      const relX = (clientX - pageRect.left) / pageRect.width;
+      const relY = (clientY - pageRect.top) / pageRect.height;
+      const hitExisting = pageHighlightsRef.current.some((hl) =>
+        hl.rects.some(
+          (r) =>
+            relX >= r.x - 0.004 &&
+            relX <= r.x + r.w + 0.004 &&
+            relY >= r.y - 0.004 &&
+            relY <= r.y + r.h + 0.004,
+        ),
+      );
+
+      const strokeId = generateHighlightId();
+      const paintedKeys = new Set<string>();
+      const res = hitExisting
+        ? {
+            hasTextLayer: (textLayerRef.current?.querySelectorAll('span').length ?? 0) > 0,
+            painted: false,
+          }
+        : paintWordAtClientPoint(clientX, clientY, strokeId, paintedKeys);
+
+      if (!res.hasTextLayer) {
+        const nx = Math.max(0, Math.min(1, relX));
+        const ny = Math.max(0, Math.min(1, relY));
+        const next = {startX: nx, startY: ny, currX: nx, currY: ny, pointerId};
+        drawStateRef.current = next;
+        setDrawState(next);
+        return;
+      }
+
+      brushDragRef.current = {
+        pointerId,
+        strokeId,
+        startClientX: clientX,
+        startClientY: clientY,
+        lastClientX: clientX,
+        lastClientY: clientY,
+        moved: false,
+        hasTextLayer: true,
+        paintedKeys,
+        paintedAny: res.painted,
+      };
+    },
+    [eraseAtClientPoint, paintWordAtClientPoint],
+  );
+
+  const moveStroke = useCallback(
+    (clientX: number, clientY: number) => {
+      const brush = brushDragRef.current;
+      if (brush) {
+        if (
+          Math.abs(clientX - brush.startClientX) > 4 ||
+          Math.abs(clientY - brush.startClientY) > 4
+        ) {
+          brush.moved = true;
+        }
+        const pts = sampleLinePoints(brush.lastClientX, brush.lastClientY, clientX, clientY, 10);
+        brush.lastClientX = clientX;
+        brush.lastClientY = clientY;
+        if (brushToolRef.current === 'eraser') {
+          pts.forEach((pt) => {
+            eraseAtClientPoint(pt.x, pt.y);
+          });
+        } else {
+          pts.forEach((pt) => {
+            const res = paintWordAtClientPoint(pt.x, pt.y, brush.strokeId, brush.paintedKeys);
+            if (res.painted) brush.paintedAny = true;
+          });
+        }
+        return;
+      }
+
+      const active = drawStateRef.current;
+      const pageEl = wrapperRef.current;
+      if (!active || !pageEl) return;
       const rect = pageEl.getBoundingClientRect();
       if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
+      const nx = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+      const ny = Math.max(0, Math.min(1, (clientY - rect.top) / rect.height));
       const next = {...active, currX: nx, currY: ny};
       drawStateRef.current = next;
       setDrawState(next);
+    },
+    [eraseAtClientPoint, paintWordAtClientPoint],
+  );
+
+  const endStroke = useCallback(
+    (clientX: number, clientY: number) => {
+      const brush = brushDragRef.current;
+      if (brush) {
+        brushDragRef.current = null;
+        if (!brush.moved && !brush.paintedAny && brushToolRef.current === 'brush') {
+          const pageEl = wrapperRef.current;
+          if (pageEl && onTapHighlight && pageHighlightsRef.current.length > 0) {
+            const rect = pageEl.getBoundingClientRect();
+            const relX = (clientX - rect.left) / rect.width;
+            const relY = (clientY - rect.top) / rect.height;
+            const hit = pageHighlightsRef.current.find((hl) =>
+              hl.rects.some(
+                (r) =>
+                  relX >= r.x - 0.008 &&
+                  relX <= r.x + r.w + 0.008 &&
+                  relY >= r.y - 0.008 &&
+                  relY <= r.y + r.h + 0.008,
+              ),
+            );
+            if (hit) {
+              if (hit.color !== activeColorRef.current && onRecolorHighlight) {
+                onRecolorHighlight(hit.id, activeColorRef.current);
+              } else {
+                onTapHighlight(hit, clientX, clientY);
+              }
+              return;
+            }
+          }
+          paintWordAtClientPoint(clientX, clientY, brush.strokeId, brush.paintedKeys);
+        }
+        return;
+      }
+
+      if (drawStateRef.current) {
+        finishScannedDraw(clientX, clientY);
+      }
+    },
+    [finishScannedDraw, onRecolorHighlight, onTapHighlight, paintWordAtClientPoint],
+  );
+
+  const [activeDragTick, setActiveDragTick] = useState(0);
+  const isDrawing = drawState !== null || activeDragTick > 0;
+
+  useEffect(() => {
+    if (!isDrawing && !brushDragRef.current) return;
+    const onWinMove = (e: PointerEvent) => {
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if (brush && brush.pointerId === e.pointerId) {
+        moveStroke(e.clientX, e.clientY);
+      } else if (scanned && scanned.pointerId === e.pointerId) {
+        moveStroke(e.clientX, e.clientY);
+      }
     };
     const onWinUp = (e: PointerEvent) => {
-      const active = drawStateRef.current;
-      if (!active || active.pointerId !== e.pointerId) return;
-      finishDraw(e.clientX, e.clientY);
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((brush && brush.pointerId === e.pointerId) || (scanned && scanned.pointerId === e.pointerId)) {
+        endStroke(e.clientX, e.clientY);
+        setActiveDragTick(0);
+      }
     };
     window.addEventListener('pointermove', onWinMove, {passive: true});
     window.addEventListener('pointerup', onWinUp);
@@ -148,9 +422,8 @@ function PdfPageCanvasItem({
       window.removeEventListener('pointerup', onWinUp);
       window.removeEventListener('pointercancel', onWinUp);
     };
-  }, [finishDraw, isDrawing]);
+  }, [endStroke, isDrawing, moveStroke]);
 
-  // Passive:false touch listeners on continuous page draw overlay so iPadOS never scrolls mid-stroke
   useEffect(() => {
     if (!highlighterMode) return;
     const overlayEl = drawOverlayRef.current;
@@ -158,44 +431,31 @@ function PdfPageCanvasItem({
 
     const onTouchStart = (e: globalThis.TouchEvent) => {
       if (e.touches.length !== 1) return;
-      const pageEl = wrapperRef.current;
-      if (!pageEl) return;
       e.preventDefault();
       e.stopPropagation();
-      const rect = pageEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
       const touch = e.touches[0];
-      const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
-      const next = {startX: nx, startY: ny, currX: nx, currY: ny, pointerId: -1};
-      drawStateRef.current = next;
-      setDrawState(next);
+      beginStroke(touch.clientX, touch.clientY, -1);
     };
 
     const onTouchMove = (e: globalThis.TouchEvent) => {
-      const active = drawStateRef.current;
-      if (!active || active.pointerId !== -1) return;
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((!brush || brush.pointerId !== -1) && (!scanned || scanned.pointerId !== -1)) return;
       e.preventDefault();
       e.stopPropagation();
-      const pageEl = wrapperRef.current;
       const touch = e.touches[0];
-      if (!pageEl || !touch) return;
-      const rect = pageEl.getBoundingClientRect();
-      if (rect.width <= 0 || rect.height <= 0) return;
-      const nx = Math.max(0, Math.min(1, (touch.clientX - rect.left) / rect.width));
-      const ny = Math.max(0, Math.min(1, (touch.clientY - rect.top) / rect.height));
-      const next = {...active, currX: nx, currY: ny};
-      drawStateRef.current = next;
-      setDrawState(next);
+      if (!touch) return;
+      moveStroke(touch.clientX, touch.clientY);
     };
 
     const onTouchEnd = (e: globalThis.TouchEvent) => {
-      const active = drawStateRef.current;
-      if (!active || active.pointerId !== -1) return;
+      const brush = brushDragRef.current;
+      const scanned = drawStateRef.current;
+      if ((!brush || brush.pointerId !== -1) && (!scanned || scanned.pointerId !== -1)) return;
       const touch = e.changedTouches[0];
       e.preventDefault();
       e.stopPropagation();
-      finishDraw(touch?.clientX ?? 0, touch?.clientY ?? 0);
+      endStroke(touch?.clientX ?? 0, touch?.clientY ?? 0);
     };
 
     overlayEl.addEventListener('touchstart', onTouchStart, {capture: true, passive: false});
@@ -208,23 +468,16 @@ function PdfPageCanvasItem({
       overlayEl.removeEventListener('touchend', onTouchEnd, {capture: true});
       overlayEl.removeEventListener('touchcancel', onTouchEnd, {capture: true});
     };
-  }, [finishDraw, highlighterMode]);
+  }, [beginStroke, endStroke, highlighterMode, moveStroke]);
 
   const handleDrawPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     if (!highlighterMode) return;
     if (e.pointerType === 'touch') return;
     if (e.button !== 0 && e.pointerType === 'mouse') return;
-    const pageEl = wrapperRef.current;
-    if (!pageEl) return;
     e.preventDefault();
     e.stopPropagation();
-    const rect = pageEl.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const nx = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-    const ny = Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height));
-    const next = {startX: nx, startY: ny, currX: nx, currY: ny, pointerId: e.pointerId};
-    drawStateRef.current = next;
-    setDrawState(next);
+    beginStroke(e.clientX, e.clientY, e.pointerId);
+    setActiveDragTick((t) => t + 1);
   };
 
   useEffect(() => {
@@ -265,12 +518,15 @@ function PdfPageCanvasItem({
   useEffect(() => {
     if (!shouldRender) return;
     const canvas = canvasRef.current;
+    const textLayerEl = textLayerRef.current;
     if (!canvas) return;
     let cancelled = false;
 
     async function render() {
       renderTaskRef.current?.cancel();
+      textLayerTaskRef.current?.cancel();
       try {
+        const pdfjsLib = await getPdfJs();
         const page = await pdfDoc.getPage(pageNumber);
         if (cancelled) return;
         const baseViewport = page.getViewport({scale: 1});
@@ -280,10 +536,13 @@ function PdfPageCanvasItem({
         const cssViewport = page.getViewport({scale});
         const renderViewport = page.getViewport({scale: scale * dpr});
 
+        const cssW = Math.floor(cssViewport.width);
+        const cssH = Math.floor(cssViewport.height);
+
         canvas!.width = Math.max(1, Math.floor(renderViewport.width));
         canvas!.height = Math.max(1, Math.floor(renderViewport.height));
-        canvas!.style.width = `${Math.floor(cssViewport.width)}px`;
-        canvas!.style.height = `${Math.floor(cssViewport.height)}px`;
+        canvas!.style.width = `${cssW}px`;
+        canvas!.style.height = `${cssH}px`;
 
         const ctx = canvas!.getContext('2d');
         if (!ctx) return;
@@ -293,6 +552,26 @@ function PdfPageCanvasItem({
         const task = page.render({canvasContext: ctx, viewport: renderViewport});
         renderTaskRef.current = task;
         await task.promise;
+        if (cancelled) return;
+
+        if (textLayerEl) {
+          textLayerEl.innerHTML = '';
+          textLayerEl.style.setProperty('--scale-factor', String(cssViewport.scale));
+          textLayerEl.style.width = `${cssW}px`;
+          textLayerEl.style.height = `${cssH}px`;
+          const textContent = await page.getTextContent();
+          if (!cancelled && typeof pdfjsLib.renderTextLayer === 'function') {
+            const textTask = pdfjsLib.renderTextLayer({
+              textContentSource: textContent,
+              textContent,
+              container: textLayerEl,
+              viewport: cssViewport,
+              textDivs: [],
+            });
+            textLayerTaskRef.current = textTask;
+            await textTask.promise.catch(() => {});
+          }
+        }
         page.cleanup?.();
       } catch {}
     }
@@ -301,6 +580,7 @@ function PdfPageCanvasItem({
     return () => {
       cancelled = true;
       renderTaskRef.current?.cancel();
+      textLayerTaskRef.current?.cancel();
     };
   }, [maxWidth, pageNumber, pdfDoc, shouldRender, zoom]);
 
@@ -372,16 +652,23 @@ function PdfPageCanvasItem({
         })}
       </div>
 
-      {/* Direct swipe-to-highlight overlay (active when Fosforlu Kalem Modu is ON) */}
+      {/* PDF text layer for word-level brush highlighting */}
+      <div ref={textLayerRef} className="reader-text-layer textLayer" />
+
+      {/* Direct brush/eraser overlay (active when Highlighter Brush Mode is ON) */}
       {highlighterMode && (
         <div
           ref={drawOverlayRef}
+          data-brush-overlay="true"
           role="presentation"
           aria-label={`Sayfa ${pageNumber} fosforlu kalem çizim alanı`}
           onPointerDown={handleDrawPointerDown}
           onClick={(e) => e.stopPropagation()}
-          className="absolute inset-0 z-10 touch-none cursor-crosshair"
-          style={{backgroundColor: 'rgba(255, 255, 255, 0.002)'}}
+          className="absolute inset-0 z-10 touch-none"
+          style={{
+            backgroundColor: 'rgba(255, 255, 255, 0.002)',
+            cursor: getHighlighterCursorCss(brushTool, activeHighlightColor),
+          }}
         >
           {drawState && (() => {
             const left = Math.min(drawState.startX, drawState.currX);
@@ -402,7 +689,7 @@ function PdfPageCanvasItem({
                   width: `${Math.max(0.015, right - left) * 100}%`,
                   height: `${height * 100}%`,
                   backgroundColor: getHighlightSwatch(activeHighlightColor),
-                  opacity: isDarkTheme && canApplyThemeFilter ? 0.5 : 0.45,
+                  opacity: isDarkTheme && canApplyThemeFilter ? 0.42 : 0.45,
                   mixBlendMode: (isDarkTheme && canApplyThemeFilter ? 'screen' : 'multiply') as CSSProperties['mixBlendMode'],
                 }}
               />
@@ -433,6 +720,7 @@ interface PdfContinuousViewProps {
   fullScreen?: boolean;
   highlights: BookHighlight[];
   highlighterMode: boolean;
+  brushTool: BrushToolMode;
   activeHighlightColor: HighlightColor;
   pulsedHighlightId?: string | null;
   onCreateHighlight: (
@@ -440,7 +728,11 @@ interface PdfContinuousViewProps {
     text: string,
     rects: HighlightRect[],
     color: HighlightColor,
+    wordIndex?: number,
+    strokeId?: string,
   ) => void;
+  onRecolorHighlight?: (id: string, color: HighlightColor) => void;
+  onEraseHighlight: (id: string) => void;
   onTapHighlight?: (hl: BookHighlight, clientX: number, clientY: number) => void;
   onActivePageChange: (page: number) => void;
   onToggleChrome: () => void;
@@ -458,9 +750,12 @@ export function PdfContinuousView({
   fullScreen = false,
   highlights,
   highlighterMode,
+  brushTool,
   activeHighlightColor,
   pulsedHighlightId,
   onCreateHighlight,
+  onRecolorHighlight,
+  onEraseHighlight,
   onTapHighlight,
   onActivePageChange,
   onToggleChrome,
@@ -527,9 +822,12 @@ export function PdfContinuousView({
             aspectRatio={aspectRatio}
             pageHighlights={highlights.filter((h) => h.page === pageNumber)}
             highlighterMode={highlighterMode}
+            brushTool={brushTool}
             activeHighlightColor={activeHighlightColor}
             pulsedHighlightId={pulsedHighlightId}
             onCreateHighlight={onCreateHighlight}
+            onRecolorHighlight={onRecolorHighlight}
+            onEraseHighlight={onEraseHighlight}
             onTapHighlight={onTapHighlight}
             onBecomeVisible={onActivePageChange}
           />

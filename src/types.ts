@@ -46,11 +46,15 @@ export interface HighlightRect {
   h: number;
 }
 
+export type BrushToolMode = 'brush' | 'eraser';
+
 export interface BookHighlight {
   id: string;
   bookId: string;
   page?: number;
   cfi?: string;
+  wordIndex?: number;
+  strokeId?: string;
   text: string;
   color: HighlightColor;
   rects: HighlightRect[];
